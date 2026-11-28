@@ -1,0 +1,8 @@
+ALTER TABLE user_profiles
+  ADD COLUMN bio VARCHAR(500) NULL;
+
+ALTER TABLE user_profiles
+  ADD COLUMN is_public TINYINT(1) NOT NULL DEFAULT 0;
+
+ALTER TABLE user_profiles
+  ADD COLUMN share_stats TINYINT(1) NOT NULL DEFAULT 0;

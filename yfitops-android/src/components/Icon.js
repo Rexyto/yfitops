@@ -1,137 +1,109 @@
-// src/components/Icon.js
-// Reemplaza Ionicons completamente con texto/emoji
-// Misma API: <Icon name="play" size={24} color="#fff" style={...} />
 import React from 'react';
 import { Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 
-const MAP = {
-  // Playback
-  'play':                       '▶',
-  'pause':                      'Ⅱ',
-  'play-skip-forward':          '|▶',
-  'play-skip-back':             '◀|',
-  'repeat':                     '↻',
-  // Favorites
-  'heart':                      '♥',
-  'heart-outline':              '♡',
-  // Music
-  'musical-note':               '♪',
-  'musical-notes':              '♫',
-  // Navigation
-  'grid':                       '⊞',
-  'list':                       '☰',
-  'list-outline':               '☰',
-  'search-outline':             '🔍',
-  'chevron-down':               '⌄',
-  'chevron-back':               '‹',
-  'chevron-forward':            '›',
-  // Actions
-  'add':                        '+',
-  'close-outline':              '✕',
-  'close-circle':               '✕',
-  'trash-outline':              '🗑',
-  'refresh-outline':            '↻',
-  'reload':                     '↻',
-  'sync':                       '↻',
-  'camera':                     '📷',
-  'cloud-upload-outline':       '↑',
-  'checkmark-circle':           '✓',
-  'time-outline':               '○',
-  'person-outline':             '👤',
-  'lock-closed-outline':        '🔒',
-  'eye-outline':                '👁',
-  'eye-off-outline':            '🙈',
-  'arrow-up-circle':            '⬆',
-  'download-outline':           '⬇',
-  'settings-outline':           '⚙',
-  'information-circle-outline': 'ℹ',
+const ICONS = {
+  home: 'home',
+  'home-outline': 'home-outline',
+  search: 'search',
+  'search-outline': 'search-outline',
+  library: 'library',
+  'library-outline': 'library-outline',
+  person: 'person',
+  'person-outline': 'person-outline',
+  'lock-closed-outline': 'lock-closed-outline',
+  'eye-outline': 'eye-outline',
+  'eye-off-outline': 'eye-off-outline',
+  heart: 'heart',
+  'heart-outline': 'heart-outline',
+  albums: 'albums',
+  'musical-note': 'musical-note',
+  'musical-notes': 'musical-notes',
+  add: 'add',
+  pin: 'pin',
+  'grid-outline': 'grid-outline',
+  'list': 'list',
+  'list-outline': 'list-outline',
+  'swap-vertical-outline': 'swap-vertical-outline',
+  play: 'play',
+  stop: 'stop',
+  pause: 'pause',
+  'radio-outline': 'radio-outline',
+  'play-skip-forward': 'play-skip-forward',
+  'play-skip-back': 'play-skip-back',
+  repeat: 'repeat',
+  shuffle: 'shuffle',
+  'chevron-down': 'chevron-down',
+  'chevron-back': 'chevron-back',
+  'chevron-forward': 'chevron-forward',
+  'ellipsis-horizontal': 'ellipsis-horizontal',
+  'ellipsis-vertical': 'ellipsis-vertical',
+  'close-outline': 'close-outline',
+  'close-circle': 'close-circle',
+  'trash-outline': 'trash-outline',
+  'refresh-outline': 'refresh-outline',
+  reload: 'reload',
+  sync: 'sync',
+  camera: 'camera',
+  'cloud-upload-outline': 'cloud-upload-outline',
+  'checkmark-circle': 'checkmark-circle',
+  'time-outline': 'time-outline',
+  'arrow-up-circle': 'arrow-up-circle',
+  'download-outline': 'download-outline',
+  'share-outline': 'share-outline',
+  'globe-outline': 'globe-outline',
+  'image-outline': 'image-outline',
+  'people-outline': 'people-outline',
+  'add-circle-outline': 'add-circle-outline',
+  'remove-circle-outline': 'remove-circle-outline',
+  'settings-outline': 'settings-outline',
+  'information-circle-outline': 'information-circle-outline',
+  'volume-high': 'volume-high',
+  'log-out-outline': 'log-out-outline',
 };
 
+function SpotifyMark({ size, style }) {
+  const arc = (width, height, top, borderWidth) => ({
+    position: 'absolute',
+    left: size * (1 - width) / 2,
+    top: size * top,
+    width: size * width,
+    height: size * height,
+    borderTopWidth: size * borderWidth,
+    borderTopColor: '#07110a',
+    borderTopLeftRadius: size,
+    borderTopRightRadius: size,
+  });
+  return (
+    <View style={[{ width: size, height: size, borderRadius: size / 2, backgroundColor: '#1ed760', overflow: 'hidden' }, style]} accessible={false}>
+      <View style={arc(0.7, 0.26, 0.27, 0.075)} />
+      <View style={arc(0.56, 0.22, 0.46, 0.07)} />
+      <View style={arc(0.42, 0.18, 0.64, 0.065)} />
+    </View>
+  );
+}
+
 export default function Icon({ name, size = 24, color = '#fff', style }) {
-  if (name === 'log-out-outline') {
-    return (
-      <View style={[{ width: size, height: size, justifyContent: 'center' }, style]} accessible={false}>
-        <View style={{
-          position: 'absolute', left: size * 0.08, top: size * 0.15,
-          width: size * 0.43, height: size * 0.7,
-          borderLeftWidth: 2, borderTopWidth: 2, borderBottomWidth: 2,
-          borderColor: color, borderTopLeftRadius: 2, borderBottomLeftRadius: 2,
-        }} />
-        <View style={{
-          position: 'absolute', left: size * 0.3, top: size * 0.48,
-          width: size * 0.48, height: 2, backgroundColor: color,
-        }} />
-        <View style={{
-          position: 'absolute', right: size * 0.04, top: size * 0.31,
-          width: 0, height: 0, borderTopWidth: size * 0.19,
-          borderBottomWidth: size * 0.19, borderLeftWidth: size * 0.28,
-          borderTopColor: 'transparent', borderBottomColor: 'transparent',
-          borderLeftColor: color,
-        }} />
-      </View>
-    );
-  }
-
-  if (name === 'repeat') {
-    return (
-      <View style={[{ width: size, height: size }, style]} accessible={false}>
-        <View style={{ position: 'absolute', top: size * 0.27, left: size * 0.14, width: size * 0.66, height: size * 0.2, borderTopWidth: 2, borderRightWidth: 2, borderColor: color, borderTopRightRadius: size * 0.1 }} />
-        <View style={{ position: 'absolute', top: size * 0.17, right: size * 0.05, width: 0, height: 0, borderTopWidth: size * 0.13, borderBottomWidth: size * 0.13, borderLeftWidth: size * 0.2, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: color }} />
-        <View style={{ position: 'absolute', bottom: size * 0.27, right: size * 0.14, width: size * 0.66, height: size * 0.2, borderBottomWidth: 2, borderLeftWidth: 2, borderColor: color, borderBottomLeftRadius: size * 0.1 }} />
-        <View style={{ position: 'absolute', bottom: size * 0.17, left: size * 0.05, width: 0, height: 0, borderTopWidth: size * 0.13, borderBottomWidth: size * 0.13, borderRightWidth: size * 0.2, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderRightColor: color }} />
-      </View>
-    );
-  }
-
-  if (name === 'play' || name === 'pause' || name === 'play-skip-forward' || name === 'play-skip-back') {
-    const triangle = {
-      width: 0,
-      height: 0,
-      borderTopWidth: size * 0.28,
-      borderBottomWidth: size * 0.28,
-      borderTopColor: 'transparent',
-      borderBottomColor: 'transparent',
-    };
-    const isBack = name === 'play-skip-back';
-    const isSkip = isBack || name === 'play-skip-forward';
-    const pointsLeft = name === 'play' ? false : isBack;
-    const triangleStyle = {
-      ...triangle,
-      ...(pointsLeft
-        ? { borderRightWidth: size * (isSkip ? 0.34 : 0.48), borderRightColor: color }
-        : { borderLeftWidth: size * (isSkip ? 0.34 : 0.48), borderLeftColor: color }),
-    };
-
-    return (
-      <View style={[{ width: size, height: size, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }, style]} accessible={false}>
-        {isBack && <View style={triangleStyle} />}
-        {isSkip && <View style={{ width: 2, height: size * 0.54, backgroundColor: color, borderRadius: 1, marginHorizontal: 1 }} />}
-        {name === 'pause' ? (
-          <>
-            <View style={{ width: size * 0.16, height: size * 0.62, borderRadius: 1, backgroundColor: color, marginHorizontal: size * 0.06 }} />
-            <View style={{ width: size * 0.16, height: size * 0.62, borderRadius: 1, backgroundColor: color, marginHorizontal: size * 0.06 }} />
-          </>
-        ) : name === 'play' || !isBack ? <View style={triangleStyle} /> : null}
-      </View>
-    );
-  }
-
-  const symbol = MAP[name] || '•';
+  if (name === 'spotify') return <SpotifyMark size={size} style={style} />;
+  const iconName = ICONS[name] || 'help-circle-outline';
+  const glyph = Ionicons.glyphMap[iconName];
   return (
     <Text
+      allowFontScaling={false}
       style={[
         {
-          fontSize: size * 0.85,
           color,
+          fontFamily: 'ionicons',
+          fontSize: size,
+          includeFontPadding: false,
+          lineHeight: size + 4,
           textAlign: 'center',
-          // Forzar rendering de emoji en color
-          fontFamily: undefined,
+          textAlignVertical: 'center',
         },
         style,
       ]}
-      allowFontScaling={false}
     >
-      {symbol}
+      {String.fromCodePoint(glyph)}
     </Text>
   );
 }

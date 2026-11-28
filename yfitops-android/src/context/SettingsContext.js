@@ -92,7 +92,7 @@ export function SettingsProvider({ children }) {
     try { await AsyncStorage.setItem(LANG_KEY, lang); } catch {}
   };
 
-  // ── Foto de perfil (solo local, nunca se sube al servidor) ─────
+  // ── Foto de perfil ────────────────────────────────────────────
   const uploadProfilePicture = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (perm.status !== 'granted') throw new Error('no-permission');
@@ -110,9 +110,11 @@ export function SettingsProvider({ children }) {
       const existing = await AsyncStorage.getItem(PROFILE_PIC_KEY);
       if (existing) { try { new File(existing).delete(); } catch {} }
       const src = new File(picked.uri);
+      if (dest.exists) dest.delete();
       src.copy(dest);
       await AsyncStorage.setItem(PROFILE_PIC_KEY, dest.uri);
       setProfilePicture(dest.uri);
+      return dest.uri;
     } catch (e) {
       throw new Error('save-failed');
     }

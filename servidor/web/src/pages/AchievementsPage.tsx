@@ -221,7 +221,7 @@ export default function AchievementsPage({ user }: AchievementsPageProps) {
       </div>
 
       {showForm && (
-        <div className="card" style={{ marginBottom: '1.5rem', borderLeft: '3px solid var(--accent)' }}>
+        <div className="card" style={{ marginBottom: '1.5rem' }}>
           <div className="card-title">{editingId ? `Editar logro: ${editingId}` : 'Nuevo logro'}</div>
           <form onSubmit={handleSubmit} style={{ marginTop: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             <div className="form-row" style={{ gap: '0.75rem' }}>

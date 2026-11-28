@@ -56,9 +56,9 @@ export default function SongItem({ song, isFavorite, onPress, onLongPress, onFav
 
   return (
     <>
-      <TouchableOpacity style={styles.row} onPress={onPress} onLongPress={() => setEditVisible(true)} activeOpacity={0.7}>
+      <TouchableOpacity style={styles.row} onPress={onPress} onLongPress={() => setEditVisible(true)} activeOpacity={0.7} accessibilityRole="button" accessibilityLabel={`${song.title}, ${song.artist}, ${fmt(song.duration)}`} accessibilityHint={t('songs.playHint')}>
         {cover
-          ? <Image source={{ uri: cover }} style={styles.cover} />
+          ?           <Image source={{ uri: cover }} style={styles.cover} resizeMode="cover" resizeMethod="resize" fadeDuration={0} />
           : <View style={[styles.cover, styles.coverEmpty]}><Text style={{ fontSize: 16 }}>♪</Text></View>
         }
         <View style={styles.meta}>
@@ -68,13 +68,13 @@ export default function SongItem({ song, isFavorite, onPress, onLongPress, onFav
           </View>
           <Text style={styles.sub}>{song.artist} · {fmt(song.duration)}</Text>
         </View>
-        <TouchableOpacity onPress={handleQueuePress} style={styles.editBtn}>
+        <TouchableOpacity onPress={handleQueuePress} style={styles.editBtn} accessibilityRole="button" accessibilityLabel={t('songs.addToQueue')} accessibilityState={{ selected: justQueued }}>
           <Text style={{ color: justQueued ? '#1ed760' : colors.textFaint, fontSize: 16, fontWeight: '700' }}>{justQueued ? '✓' : '+'}</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={() => setEditVisible(true)} style={styles.editBtn}>
+        <TouchableOpacity onPress={() => setEditVisible(true)} style={styles.editBtn} accessibilityRole="button" accessibilityLabel={t('song.edit')}>
           <Text style={{ color: colors.textFaint, fontSize: 14 }}>✎</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={onFavoritePress} style={styles.favBtn}>
+        <TouchableOpacity onPress={onFavoritePress} style={styles.favBtn} accessibilityRole="button" accessibilityLabel={t(isFavorite ? 'player.removeFavorite' : 'player.addFavorite')} accessibilityState={{ selected: isFavorite }}>
           <Text style={{ fontSize: 18, color: isFavorite ? '#1ed760' : colors.textFaint }}>{isFavorite ? '♥' : '♡'}</Text>
         </TouchableOpacity>
       </TouchableOpacity>
@@ -83,7 +83,7 @@ export default function SongItem({ song, isFavorite, onPress, onLongPress, onFav
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
             <Text style={styles.modalTitle}>{t('song.edit')}</Text>
-            <TouchableOpacity style={styles.coverEditBtn} onPress={handleChangeCover}>
+            <TouchableOpacity style={styles.coverEditBtn} onPress={handleChangeCover} accessibilityRole="button" accessibilityLabel={t('song.change')}>
               {cover
                 ? <Image source={{ uri: cover }} style={styles.coverPreview} />
                 : <View style={[styles.coverPreview, styles.coverEmpty]}><Text style={{ fontSize: 32 }}>♪</Text></View>
@@ -92,14 +92,14 @@ export default function SongItem({ song, isFavorite, onPress, onLongPress, onFav
                 <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>{t('song.change')}</Text>
               </View>
             </TouchableOpacity>
-            <TextInput style={styles.input} value={editTitle} onChangeText={setEditTitle} placeholder={t('song.title')} placeholderTextColor={colors.textDim} />
-            <TextInput style={styles.input} value={editArtist} onChangeText={setEditArtist} placeholder={t('song.artist')} placeholderTextColor={colors.textDim} />
-            <TextInput style={styles.input} value={editAlbum} onChangeText={setEditAlbum} placeholder={t('song.album')} placeholderTextColor={colors.textDim} />
+            <TextInput style={styles.input} value={editTitle} onChangeText={setEditTitle} placeholder={t('song.title')} placeholderTextColor={colors.textDim} accessibilityLabel={t('song.title')} />
+            <TextInput style={styles.input} value={editArtist} onChangeText={setEditArtist} placeholder={t('song.artist')} placeholderTextColor={colors.textDim} accessibilityLabel={t('song.artist')} />
+            <TextInput style={styles.input} value={editAlbum} onChangeText={setEditAlbum} placeholder={t('song.album')} placeholderTextColor={colors.textDim} accessibilityLabel={t('song.album')} />
             <View style={styles.modalActions}>
-              <TouchableOpacity style={styles.cancelBtn} onPress={() => setEditVisible(false)}>
+              <TouchableOpacity style={styles.cancelBtn} onPress={() => setEditVisible(false)} accessibilityRole="button" accessibilityLabel={t('song.cancel')}>
                 <Text style={{ color: colors.textMuted, fontWeight: '600' }}>{t('song.cancel')}</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.saveBtn} onPress={handleSave} disabled={saving}>
+              <TouchableOpacity style={styles.saveBtn} onPress={handleSave} disabled={saving} accessibilityRole="button" accessibilityLabel={t('song.save')} accessibilityState={{ disabled: saving }}>
                 <Text style={{ color: '#000', fontWeight: '700' }}>{saving ? t('song.saving') : t('song.save')}</Text>
               </TouchableOpacity>
             </View>

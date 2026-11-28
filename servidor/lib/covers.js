@@ -17,6 +17,7 @@ const PROVIDER_MIN_INTERVAL = { Deezer: 1000, iTunes: 3100 };
 const pendingArtwork = new Map();
 const artworkCache = new Map();
 const providerState = new Map();
+const coverIndexes = new WeakMap();
 let artworkCacheLoadPromise = null;
 let artworkCacheWritePromise = Promise.resolve();
 let providerQueue = Promise.resolve();
@@ -171,6 +172,8 @@ function enqueueProviderRequest(provider, operation) {
     if (state.blockedUntil > Date.now()) {
       const error = new Error(`fuente temporalmente bloqueada (${Math.ceil((state.blockedUntil - Date.now()) / 1000)} s)`);
       error.status = 429;
+      error.provider = provider;
+      error.retryAfterMs = state.blockedUntil - Date.now();
       throw error;
     }
     const wait = state.nextRequestAt - Date.now();
@@ -186,9 +189,12 @@ function enqueueProviderRequest(provider, operation) {
         const backoff = error.retryAfterMs ?? Math.min(15 * 60 * 1000, 5000 * (2 ** state.rateLimitCount));
         state.rateLimitCount += 1;
         state.blockedUntil = Date.now() + backoff;
+        error.retryAfterMs = backoff;
       } else if (error.status === 403) {
         state.blockedUntil = Date.now() + 30 * 60 * 1000;
+        error.retryAfterMs = 30 * 60 * 1000;
       }
+      error.provider = provider;
       throw error;
     }
   });
@@ -197,6 +203,7 @@ function enqueueProviderRequest(provider, operation) {
 }
 
 export function findCoverFile(filename, portadaFiles, title = '', artist = '') {
+  const files = Array.isArray(portadaFiles) ? portadaFiles : [];
   const cleanName = path.parse(String(filename).replace(/^\d+-/, '')).name;
   const candidates = new Set([
     path.parse(String(filename)).name,
@@ -204,12 +211,22 @@ export function findCoverFile(filename, portadaFiles, title = '', artist = '') {
     title && artist && artist !== 'Desconocido' ? `${title} - ${artist}` : '',
     (!artist || artist === 'Desconocido') ? title : '',
   ].filter(Boolean).map(normalizeCoverName));
-  for (const extension of IMAGE_EXTENSIONS) {
-    const match = portadaFiles.find(file =>
-      path.extname(file).toLowerCase() === extension
-      && candidates.has(normalizeCoverName(path.parse(file).name))
-    );
-    if (match) return `/portadas/${encodeURIComponent(match)}`;
+  let coverIndex = coverIndexes.get(files);
+  if (!coverIndex) {
+    coverIndex = new Map(IMAGE_EXTENSIONS.map(extension => [extension, new Map()]));
+    files.forEach(file => {
+      const byName = coverIndex.get(path.extname(file).toLowerCase());
+      const normalizedName = normalizeCoverName(path.parse(file).name);
+      if (byName && !byName.has(normalizedName)) byName.set(normalizedName, { file });
+    });
+    coverIndexes.set(files, coverIndex);
+  }
+  for (const candidate of candidates) {
+    for (const extension of IMAGE_EXTENSIONS) {
+      const byName = coverIndex.get(extension);
+      const entry = byName.get(candidate);
+      if (entry) return `/portadas/${encodeURIComponent(entry.file)}`;
+    }
   }
   return null;
 }
@@ -328,8 +345,34 @@ function extensionFromResponse(response, imageUrl) {
 async function downloadAndSaveArtwork(imageUrl, title, artist) {
   const parsedUrl = new URL(imageUrl);
   if (parsedUrl.protocol !== 'https:') throw new Error('La URL de la imagen no es HTTPS');
+  const provider = `imagen:${parsedUrl.hostname}`;
+  const state = providerState.get(provider) || { nextRequestAt: 0, blockedUntil: 0, rateLimitCount: 0 };
+  if (state.blockedUntil > Date.now()) {
+    const error = new Error(`fuente temporalmente bloqueada (${Math.ceil((state.blockedUntil - Date.now()) / 1000)} s)`);
+    error.status = 429;
+    error.provider = parsedUrl.hostname;
+    error.retryAfterMs = state.blockedUntil - Date.now();
+    throw error;
+  }
   const response = await fetch(imageUrl, { signal: AbortSignal.timeout(10000), redirect: 'error' });
-  if (!response.ok) throw new Error(`Descarga HTTP ${response.status}`);
+  if (!response.ok) {
+    const error = new Error(`Descarga HTTP ${response.status}`);
+    error.status = response.status;
+    error.retryAfterMs = retryAfterMilliseconds(response);
+    error.provider = parsedUrl.hostname;
+    if (response.status === 429) {
+      error.retryAfterMs ??= Math.min(15 * 60 * 1000, 5000 * (2 ** state.rateLimitCount));
+      state.rateLimitCount += 1;
+      state.blockedUntil = Date.now() + error.retryAfterMs;
+    } else if (response.status === 403) {
+      error.retryAfterMs ??= 30 * 60 * 1000;
+      state.blockedUntil = Date.now() + error.retryAfterMs;
+    }
+    if (response.status === 429 || response.status === 403) providerState.set(provider, state);
+    throw error;
+  }
+  state.rateLimitCount = 0;
+  providerState.set(provider, state);
 
   const contentLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_SIZE) {
@@ -382,7 +425,13 @@ async function downloadAndSaveArtwork(imageUrl, title, artist) {
   }
 }
 
-export async function findOrDownloadCover(filename, title, artist, sourceInfo = '', { refresh = false } = {}) {
+export async function findOrDownloadCover(
+  filename,
+  title,
+  artist,
+  sourceInfo = '',
+  { refresh = false, stopOnRateLimit = false, retryNegativeCache = false } = {}
+) {
   const existingFiles = await fs.readdir(PORTADAS_DIR).catch(error => {
     if (error.code === 'ENOENT') return [];
     throw error;
@@ -401,16 +450,17 @@ export async function findOrDownloadCover(filename, title, artist, sourceInfo = 
   const searchArtist = cleanArtworkArtist(artist);
   if (!searchTitle) return null;
   const key = `${normalizeCoverName(searchTitle)}|${normalizeCoverName(searchArtist)}`;
+  const pendingKey = stopOnRateLimit ? `${key}|stop-on-rate-limit` : key;
   if (refresh) {
     await loadArtworkCache();
     artworkCache.delete(key);
     await persistArtworkCache();
   }
-  if (pendingArtwork.has(key)) return pendingArtwork.get(key);
+  if (pendingArtwork.has(pendingKey)) return pendingArtwork.get(pendingKey);
 
   const lookup = (async () => {
     const cachedEntry = await getCachedArtwork(key);
-    if (cachedEntry?.url === null) {
+    if (cachedEntry?.url === null && !retryNegativeCache) {
       const remainingDays = Math.max(1, Math.ceil((cachedEntry.expiresAt - Date.now()) / (24 * 60 * 60 * 1000)));
       console.log(`[PORTADA] Caché negativa vigente (${remainingDays} día(s); no se consultan proveedores): "${searchTitle}"${searchArtist ? ` - ${searchArtist}` : ''}`);
       return null;
@@ -419,11 +469,15 @@ export async function findOrDownloadCover(filename, title, artist, sourceInfo = 
       try {
         return await downloadAndSaveArtwork(cachedEntry.url, searchTitle, searchArtist);
       } catch (error) {
+        if (stopOnRateLimit && (error.status === 429 || error.status === 403)) throw error;
         console.warn(`[PORTADA] Resultado en caché caducado para "${searchTitle}":`, error.message);
         artworkCache.delete(key);
       }
     } else {
-      console.log(`[PORTADA] Sin caché para "${searchTitle}"${searchArtist ? ` - ${searchArtist}` : ''}; buscando en Deezer e iTunes`);
+      const cacheMessage = cachedEntry?.url === null
+        ? 'Reintentando una búsqueda previamente sin resultados'
+        : 'Sin caché';
+      console.log(`[PORTADA] ${cacheMessage} para "${searchTitle}"${searchArtist ? ` - ${searchArtist}` : ''}; buscando en Deezer e iTunes`);
     }
 
     const videoId = extractYouTubeVideoId(`${filename} ${sourceInfo}`);
@@ -438,6 +492,7 @@ export async function findOrDownloadCover(filename, title, artist, sourceInfo = 
           await setCachedArtwork(key, `https://i.ytimg.com/vi/${videoId}/${quality}.jpg`);
           return cover;
         } catch (error) {
+          if (stopOnRateLimit && (error.status === 429 || error.status === 403)) throw error;
           if (quality === 'hqdefault') {
             console.warn(`[PORTADA] Miniatura de YouTube no disponible para "${searchTitle}":`, error.message);
           }
@@ -468,7 +523,10 @@ export async function findOrDownloadCover(filename, title, artist, sourceInfo = 
         } catch (error) {
           hadProviderError = true;
           console.warn(`[PORTADA] ${provider} no pudo obtener la portada de "${queryTitle}":`, error.message);
-          if (error.status === 429 || error.status === 403) break;
+          if (error.status === 429 || error.status === 403) {
+            if (stopOnRateLimit) throw error;
+            break;
+          }
         }
       }
       if (imageUrl) break;
@@ -491,15 +549,16 @@ export async function findOrDownloadCover(filename, title, artist, sourceInfo = 
     try {
       return await downloadAndSaveArtwork(imageUrl, searchTitle, searchArtist);
     } catch (error) {
+      if (stopOnRateLimit && (error.status === 429 || error.status === 403)) throw error;
       console.warn(`[PORTADA] No se pudo guardar la portada de "${searchTitle}":`, error.message);
       artworkCache.delete(key);
     }
     return null;
   })();
-  pendingArtwork.set(key, lookup);
+  pendingArtwork.set(pendingKey, lookup);
   try {
     return await lookup;
   } finally {
-    pendingArtwork.delete(key);
+    pendingArtwork.delete(pendingKey);
   }
 }

@@ -2,14 +2,26 @@ import fs from 'fs';
 import path from 'path';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
-import { hashPassword, pcAuthMiddleware } from '../lib/auth.js';
-import { readUsers, writeUsers, readVersion, readChangelog, readData, writeData, readDataPl, readStats, writeStats } from '../lib/storage.js';
+import {
+  changeRequiredPassword,
+  pcAuthMiddleware,
+  verifyPassword,
+} from '../lib/auth.js';
+import { readUsers, writeUsers, readVersion, readChangelog, readData, writeData, readDataPl, readFolderPlaylistMetadata, readFolderPlaylistSongPage, readStats, writeStats } from '../lib/storage.js';
 import { listPortadaFiles, matchCustomCover } from '../lib/audio.js';
 import { CANCIONES_DIR, PLAYLIST_DIR, AUDIO_EXTS, PC_JWT_SECRET } from '../lib/config.js';
 import { activeListeners } from '../lib/activeListeners.js';
 import { syncPlaylistDir } from '../lib/watchers.js';
-import { addListeningSeconds, recordSongPlay, recordPlaylistPlay, getUserDailyListening, getMostPlayedSong, getMostPlayedPlaylist, getCurrentStreak, getUserListeningStats } from '../lib/userStats.js';
+import { addListeningSeconds, recordSongPlay, recordPlaylistPlay, getRecentSongPlays, getUserDailyListening, getMostPlayedSong, getMostPlayedPlaylist, getMostPlayedArtist, getMostPlayedGenre, getCurrentStreak, getUserListeningStats } from '../lib/userStats.js';
 import { evaluateUserAchievements, getUserAchievementsView, claimClientAchievement } from '../lib/achievements.js';
+import { registerSmartPlaylistRoutes } from '../lib/smartPlaylists.js';
+import { registerUserPlaylistRoutes } from '../lib/userPlaylistRoutes.js';
+import { registerUserAccountRoutes } from '../lib/userAccountRoutes.js';
+import { parsePlaylistPageQuery } from '../lib/pagination.js';
+import { recordPerformanceMetric } from '../lib/performanceMetrics.js';
+import { registerSpotifyRoutes } from '../lib/spotify.js';
+import { registerRadioRoutes } from '../lib/radio.js';
+import { registerPlaybackRoutes, updatePlaybackSession } from '../lib/playbackSessions.js';
 
 // Busca una canción por id tanto en la biblioteca principal (data.songs)
 // como en las canciones de las playlists de carpeta (dataPl.playlists[].songs).
@@ -27,6 +39,15 @@ function findSongMeta(songId, data, dataPl) {
 }
 
 export default function pcRoutes(app) {
+  registerSmartPlaylistRoutes(app, '/pc', pcAuthMiddleware, req => req.pcUser);
+  registerUserPlaylistRoutes(app, '/pc', pcAuthMiddleware, req => req.pcUser);
+  registerUserAccountRoutes(app, '/pc', pcAuthMiddleware, req => req.pcUser);
+  registerSpotifyRoutes(app, '/pc', pcAuthMiddleware, req => req.pcUser);
+  registerRadioRoutes(app, '/pc', pcAuthMiddleware);
+  registerPlaybackRoutes(app, '/pc', pcAuthMiddleware, req => req.pcUser);
+  const adminOnly = (_req, res) => res.status(403).json({ error: 'La biblioteca solo se modifica desde el panel de administración' });
+  app.post('/pc/folderplaylists/sync', pcAuthMiddleware, adminOnly);
+  app.post('/pc/refresh-covers', pcAuthMiddleware, adminOnly);
   /**
    * LOGIN - Autenticación para PC
    */
@@ -40,12 +61,20 @@ export default function pcRoutes(app) {
       const users = await readUsers();
       const user = users.find(u => u.username === username);
 
-      if (!user || hashPassword(password) !== user.password) {
+      const verification = user ? await verifyPassword(password, user.password) : { valid: false };
+      if (!verification.valid) {
         return res.status(401).json({ error: 'Credenciales incorrectas' });
+      }
+      if (verification.upgradedHash) {
+        user.password = verification.upgradedHash;
+        await writeUsers(users);
+      }
+      if (user.mustChangePassword) {
+        return res.json({ mustChangePassword: true, username: user.username });
       }
 
       const token = jwt.sign(
-        { username: user.username, id: user.id },
+        { username: user.username, id: user.id, authVersion: user.authVersion || 0 },
         PC_JWT_SECRET,
         { expiresIn: '30d' }
       );
@@ -59,11 +88,45 @@ export default function pcRoutes(app) {
     }
   });
 
+  app.post('/pc/password/change', async (req, res) => {
+    const { username, currentPassword, newPassword, confirmPassword } = req.body;
+    if (![username, currentPassword, newPassword, confirmPassword].every(value => typeof value === 'string' && value)) {
+      return res.status(400).json({ error: 'Faltan datos para cambiar la contraseña' });
+    }
+    const users = await readUsers();
+    const user = users.find(item => item.username === username);
+    if (!user) return res.status(401).json({ error: 'Usuario o contraseña temporal incorrectos' });
+    const result = await changeRequiredPassword(users, user, currentPassword, newPassword, confirmPassword);
+    if (result.error) return res.status(result.status).json({ error: result.error });
+    const token = jwt.sign(
+      { username: user.username, id: user.id, authVersion: user.authVersion },
+      PC_JWT_SECRET,
+      { expiresIn: '30d' }
+    );
+    res.json({ token, username: user.username, id: user.id });
+  });
+
   /**
    * VERIFICACIÓN - Verifica que el token sea válido
    */
   app.get('/pc/verify', pcAuthMiddleware, (req, res) => {
     res.json({ valid: true, username: req.pcUser.username, id: req.pcUser.id });
+  });
+
+  app.post('/pc/performance', pcAuthMiddleware, async (req, res) => {
+    const durationMs = Number(req.body.durationMs);
+    const platform = req.body.platform;
+    if (
+      req.body.metricType !== 'playback_start'
+      || !['pc', 'tv'].includes(platform)
+      || !Number.isInteger(durationMs)
+      || durationMs < 0
+      || durationMs > 300000
+    ) {
+      return res.status(400).json({ error: 'Medición de rendimiento no válida' });
+    }
+    await recordPerformanceMetric({ metricType: 'playback_start', platform, durationMs });
+    res.status(202).json({ recorded: true });
   });
 
   /**
@@ -96,23 +159,16 @@ export default function pcRoutes(app) {
   app.get('/pc/songs', pcAuthMiddleware, async (req, res) => {
     try {
       const data = await readData();
-      const files = await fs.promises.readdir(CANCIONES_DIR);
-      const audioFiles = new Set(files.filter(f => AUDIO_EXTS.includes(path.extname(f).toLowerCase())));
-
-      // Limpiar canciones eliminadas
-      const before = data.songs.length;
-      data.songs = data.songs.filter(s => audioFiles.has(s.filename));
-      if (data.songs.length < before) await writeData(data);
-
       const { search } = req.query;
       let songs = data.songs;
 
       if (search) {
-        const s = search.toLowerCase();
+        const s = String(search).toLowerCase();
         songs = songs.filter(song =>
-          song.title.toLowerCase().includes(s) ||
-          song.artist.toLowerCase().includes(s) ||
-          song.album.toLowerCase().includes(s)
+          String(song.title || '').toLowerCase().includes(s) ||
+          String(song.artist || '').toLowerCase().includes(s) ||
+          String(song.album || '').toLowerCase().includes(s) ||
+          String(song.genre || '').toLowerCase().includes(s)
         );
       }
 
@@ -203,104 +259,35 @@ export default function pcRoutes(app) {
   });
 
   /**
-   * PLAYLISTS - Obtener playlists
-   */
-  app.get('/pc/playlists', pcAuthMiddleware, async (req, res) => {
-    try {
-      const data = await readData();
-      res.json((data.playlists || []).filter(p => p.userId === req.pcUser.id));
-    } catch (error) {
-      res.status(500).json({ error: 'Error al obtener playlists' });
-    }
-  });
-
-  /**
    * FOLDER PLAYLISTS - Playlists automáticas desde carpetas
    */
   app.get('/pc/folderplaylists', pcAuthMiddleware, async (req, res) => {
     try {
-      const data = await readDataPl();
+      if (req.query.includeSongs === 'false') {
+        return res.json(await readFolderPlaylistMetadata());
+      }
+      const data = await readDataPl({ throwOnError: true });
       res.json(data.playlists || []);
     } catch (error) {
       res.status(500).json({ error: 'Error al obtener folder playlists' });
     }
   });
 
+  app.get('/pc/folderplaylists/:id/songs', pcAuthMiddleware, async (req, res) => {
+    const page = parsePlaylistPageQuery(req.query);
+    if (!page) return res.status(400).json({ error: 'Paginación no válida' });
+    const result = await readFolderPlaylistSongPage(req.params.id, page);
+    if (!result) return res.status(404).json({ error: 'Playlist no encontrada' });
+    res.json(result);
+  });
+
   app.post('/pc/folderplaylists/sync', pcAuthMiddleware, async (req, res) => {
     try {
-      await syncPlaylistDir({ retryMissingCovers: true });
+      await syncPlaylistDir({ fetchMissingCovers: false });
       const data = await readDataPl();
       res.json({ success: true, count: data.playlists.length });
     } catch (error) {
       res.status(500).json({ error: 'Error al sincronizar folder playlists' });
-    }
-  });
-
-  /**
-   * CREAR PLAYLIST
-   */
-  app.post('/pc/playlists', pcAuthMiddleware, async (req, res) => {
-    try {
-      const data = await readData();
-      if (!data.playlists) data.playlists = [];
-
-      const playlist = {
-        id: crypto.randomUUID(),
-        name: req.body.name || 'Mi Playlist',
-        songs: req.body.songs || [],
-        coverColor: req.body.coverColor || '#1DB954',
-        userId: req.pcUser.id,
-        createdAt: new Date().toISOString()
-      };
-
-      data.playlists.push(playlist);
-      await writeData(data);
-      evaluateUserAchievements(req.pcUser.id).catch(() => {});
-      res.json(playlist);
-    } catch (error) {
-      res.status(500).json({ error: 'Error al crear playlist' });
-    }
-  });
-
-  /**
-   * ACTUALIZAR PLAYLIST
-   */
-  app.put('/pc/playlists/:id', pcAuthMiddleware, async (req, res) => {
-    try {
-      const data = await readData();
-      const idx = data.playlists.findIndex(p => p.id === req.params.id && p.userId === req.pcUser.id);
-
-      if (idx === -1) {
-        return res.status(404).json({ error: 'Playlist no encontrada' });
-      }
-
-      data.playlists[idx] = {
-        ...data.playlists[idx],
-        ...req.body,
-        id: req.params.id,
-        userId: req.pcUser.id
-      };
-
-      await writeData(data);
-      res.json(data.playlists[idx]);
-    } catch (error) {
-      res.status(500).json({ error: 'Error al actualizar playlist' });
-    }
-  });
-
-  /**
-   * ELIMINAR PLAYLIST
-   */
-  app.delete('/pc/playlists/:id', pcAuthMiddleware, async (req, res) => {
-    try {
-      const data = await readData();
-      data.playlists = (data.playlists || []).filter(
-        p => !(p.id === req.params.id && p.userId === req.pcUser.id)
-      );
-      await writeData(data);
-      res.json({ success: true });
-    } catch (error) {
-      res.status(500).json({ error: 'Error al eliminar playlist' });
     }
   });
 
@@ -311,6 +298,7 @@ export default function pcRoutes(app) {
     try {
       // playlistId/playlistType son opcionales (compatibles con clientes viejos).
       const { songId, isPlaying, elapsedMs, playlistId, playlistType } = req.body;
+      updatePlaybackSession(req.pcUser.id, req.body, 'pc');
       const prev = activeListeners.get(req.pcUser.id);
       const now = Date.now();
       // Sólo cuenta como "nueva reproducción" si cambia la canción (o es la
@@ -320,6 +308,7 @@ export default function pcRoutes(app) {
       // (inflaba "canciones reproducidas", el contador de "misma canción
       // repetida" y disparaba logros de golpe). Un simple resume ya NO cuenta.
       const isNewPlay = !!(songId && isPlaying && (!prev || songId !== prev.songId));
+      let recentPlays;
 
       // IMPORTANTE: actualizar activeListeners AQUÍ, de forma síncrona y
       // ANTES de cualquier `await` (misma razón que en /api/heartbeat: evita
@@ -351,6 +340,7 @@ export default function pcRoutes(app) {
           const dataPl = await readDataPl();
           const song = findSongMeta(songId, data, dataPl);
           await recordSongPlay(req.pcUser.id, { id: songId, title: song?.title, artist: song?.artist });
+          recentPlays = await getRecentSongPlays(req.pcUser.id);
 
           if (playlistId) {
             const type = playlistType === 'folder' ? 'folder' : 'manual';
@@ -386,6 +376,7 @@ export default function pcRoutes(app) {
       const response = {
         activeListeners: count,
         newAchievements: newAchievements.map(a => ({ id: a.id, icon: a.icon, title: a.title, description: a.description })),
+        ...(recentPlays ? { recentPlays } : {}),
       };
       if (req.rateLimitWarning) response.warning = req.rateLimitWarning;
       res.json(response);
@@ -462,7 +453,7 @@ export default function pcRoutes(app) {
         }
       }
       await writeData(data);
-      await syncPlaylistDir({ retryMissingCovers: true });
+      await syncPlaylistDir({ fetchMissingCovers: false });
 
       const dataPl = await readDataPl();
       const matchedInPlaylists = dataPl.playlists.reduce(
@@ -513,11 +504,13 @@ export default function pcRoutes(app) {
    */
   app.get('/pc/stats/me', pcAuthMiddleware, async (req, res) => {
     try {
-      const [listening, daily, mostPlayedSong, mostPlayedPlaylist, streak] = await Promise.all([
+      const [listening, daily, mostPlayedSong, mostPlayedPlaylist, mostPlayedArtist, mostPlayedGenre, streak] = await Promise.all([
         getUserListeningStats(req.pcUser.id),
         getUserDailyListening(req.pcUser.id, 30),
         getMostPlayedSong(req.pcUser.id),
         getMostPlayedPlaylist(req.pcUser.id),
+        getMostPlayedArtist(req.pcUser.id),
+        getMostPlayedGenre(req.pcUser.id),
         getCurrentStreak(req.pcUser.id),
       ]);
 
@@ -529,6 +522,8 @@ export default function pcRoutes(app) {
         dailyListening: daily,
         mostPlayedSong,
         mostPlayedPlaylist,
+        mostPlayedArtist,
+        mostPlayedGenre,
       });
     } catch (error) {
       res.status(500).json({ error: 'Error al obtener estadísticas personales' });

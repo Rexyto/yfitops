@@ -8,6 +8,11 @@ export default function PublicLayout() {
           <img src="/logo.png" alt="YFitops" className="public-logo-img" />
           YFitops
         </Link>
+        <nav className="public-header-nav" aria-label="Navegación pública">
+          <Link to="/status" className="public-status-link">
+            Estado del servicio
+          </Link>
+        </nav>
         <Link to="/login" className="public-header-cta">Acceder</Link>
       </header>
 

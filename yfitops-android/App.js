@@ -2,7 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { View, Text, TouchableOpacity, ActivityIndicator, Modal, StyleSheet, Linking, BackHandler, ScrollView } from 'react-native';
+import { AppState, Linking, NativeModules, Platform, View, Text, TouchableOpacity, ActivityIndicator, Modal, StyleSheet, ScrollView } from 'react-native';
+import Constants from 'expo-constants';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as SplashScreen from 'expo-splash-screen';
 import MainScreen from './src/screens/MainScreen';
 import LoginScreen from './src/screens/LoginScreen';
@@ -16,7 +18,66 @@ import RateLimitWarningToast from './src/components/RateLimitWarningToast';
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 const SERVER_URL = process.env.EXPO_PUBLIC_SERVER_URL || 'https://yfitops.duckdns.org';
-const APP_VERSION = '1.4.0';
+const APP_VERSION = Constants.expoConfig?.version || '1.5.0';
+const APP_VERSION_CODE = Constants.expoConfig?.android?.versionCode || 9;
+const updater = NativeModules.YfitopsUpdater;
+
+function getSharedPlaylistToken(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'yfitops:' && ['playlist', 'collaborator'].includes(url.hostname)) {
+      const token = url.pathname.slice(1);
+      return /^[a-f\d]{64}$/i.test(token) ? { type: url.hostname, token } : null;
+    }
+    if (url.origin !== new URL(SERVER_URL).origin) return null;
+    const match = url.pathname.match(/^\/share\/(playlist|collaborator)\/([a-f\d]{64})\/?$/i);
+    return match ? { type: match[1].toLowerCase(), token: match[2] } : null;
+  } catch {
+    return null;
+  }
+}
+
+function isNewerVersion(candidate, current) {
+  const parse = value => String(value || '').split('.').map(part => Number.parseInt(part, 10));
+  const next = parse(candidate);
+  const installed = parse(current);
+  if (next.length !== 3 || installed.length !== 3 || [...next, ...installed].some(Number.isNaN)) return false;
+  for (let index = 0; index < 3; index++) {
+    if (next[index] !== installed[index]) return next[index] > installed[index];
+  }
+  return false;
+}
+
+function isNewerRelease(release) {
+  if (isNewerVersion(release?.version, APP_VERSION)) return true;
+  return release?.version === APP_VERSION
+    && Number.isInteger(Number(release.versionCode))
+    && Number(release.versionCode) > APP_VERSION_CODE;
+}
+
+function isValidVersion(value) {
+  const parts = String(value || '').split('.');
+  return parts.length === 3 && parts.every(part => /^\d+$/.test(part));
+}
+
+function isTrustedUpdateUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.origin === new URL(SERVER_URL).origin;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchWithTimeout(url, options, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 export default function App() {
   return (
@@ -40,11 +101,33 @@ function OfflineBanner() {
 
 function AppInner() {
   const [token, setToken]       = useState(null);
+  const [sharedLink, setSharedLink] = useState(null);
   const [appReady, setAppReady] = useState(false);
   const [modal, setModal]       = useState(null);
+  const [downloadTask, setDownloadTask] = useState(null);
+  const pendingUpdateRef = React.useRef(null);
+  const downloadTaskRef = React.useRef(null);
+  const downloadCancelledRef = React.useRef(false);
   const { colors } = useTheme();
   const { isOnline } = useSettings();
+  const t = useT();
   const styles = makeStyles(colors);
+
+  useEffect(() => {
+    let active = true;
+    const receiveUrl = value => {
+      const sharedToken = getSharedPlaylistToken(value);
+      if (active && sharedToken) setSharedLink(sharedToken);
+    };
+    Linking.getInitialURL()
+      .then(receiveUrl)
+      .catch(error => console.error('No se pudo leer el enlace inicial:', error));
+    const subscription = Linking.addEventListener('url', event => receiveUrl(event.url));
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -76,13 +159,31 @@ function AppInner() {
     })();
   }, []);
 
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', async state => {
+      const update = pendingUpdateRef.current;
+      if (state !== 'active' || !update) return;
+      try {
+        if (await updater.canRequestInstallPackages()) {
+          pendingUpdateRef.current = null;
+          await downloadAndInstall(update);
+        }
+      } catch (error) {
+        pendingUpdateRef.current = null;
+        setModal({ ...update, type: 'update', error: error.message || t('app.updateError') });
+      }
+    });
+    return () => subscription.remove();
+  }, []);
+
   const checkVersions = async (t) => {
     try {
-      const vRes = await fetch(`${SERVER_URL}/api/version`, {
+      const vRes = await fetch(`${SERVER_URL}/api/version?refresh=${Date.now()}`, {
         headers: { 'Authorization': `Bearer ${t}` },
       });
       if (!vRes.ok) return;
-      const { version: serverVersion } = await vRes.json();
+      const release = await vRes.json();
+      const serverVersion = release.version;
 
       let changelog = null;
       try {
@@ -95,13 +196,72 @@ function AppInner() {
       const seenNotesKey = `seen_notes_${APP_VERSION}`;
       const alreadySeen = await AsyncStorage.getItem(seenNotesKey);
 
-      if (!alreadySeen && changelog?.version === APP_VERSION && changelog?.notes) {
+      if (isNewerRelease(release)) {
+        const releaseId = `${serverVersion}_${release.versionCode ?? ''}`;
+        const seenUpdate = await AsyncStorage.getItem(`seen_update_${releaseId}`);
+        if (!seenUpdate) setModal({ ...release, type: 'update', version: serverVersion });
+      } else if (!alreadySeen && changelog?.version === APP_VERSION && changelog?.notes) {
         setModal({ type: 'whats_new', version: APP_VERSION, notes: changelog.notes });
-      } else if (serverVersion && serverVersion !== APP_VERSION) {
-        const seenUpdate = await AsyncStorage.getItem(`seen_update_${serverVersion}`);
-        if (!seenUpdate) setModal({ type: 'update', version: serverVersion });
       }
     } catch {}
+  };
+
+  const checkForUpdates = async () => {
+    if (Platform.OS !== 'android') {
+      setModal({ type: 'update_error', error: t('app.updateUnsupported') });
+      return;
+    }
+    if (!isOnline) {
+      setModal({ type: 'update_error', error: t('app.updateOffline') });
+      return;
+    }
+
+    setModal({ type: 'checking', version: APP_VERSION });
+    try {
+      const response = await fetchWithTimeout(`${SERVER_URL}/api/version?refresh=${Date.now()}`, {
+        headers: { 'Authorization': `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error(t('app.updateCheckError'));
+      const release = await response.json();
+      if (!release || typeof release !== 'object' || !isValidVersion(release.version)) {
+        throw new Error(t('app.updateCheckError'));
+      }
+
+      let changelog = null;
+      try {
+        const changelogResponse = await fetchWithTimeout(`${SERVER_URL}/api/changelog`, {
+          headers: { 'Authorization': `Bearer ${token}` },
+        });
+        if (changelogResponse.ok) changelog = await changelogResponse.json();
+      } catch {}
+
+      if (!isNewerRelease(release)) {
+        setModal({ type: 'up_to_date', version: APP_VERSION });
+        return;
+      }
+
+      const hasVersionCode = release.versionCode !== undefined && release.versionCode !== null;
+      const invalidVersionCode = hasVersionCode &&
+        (!Number.isInteger(Number(release.versionCode)) || Number(release.versionCode) <= APP_VERSION_CODE);
+      const incompatiblePackage = release.packageName && release.packageName !== 'com.musicapp';
+      const sha256 = release.apkSha256;
+      const invalidHash = sha256 !== undefined && sha256 !== null && !/^[a-f0-9]{64}$/i.test(sha256);
+      const downloadable = Boolean(updater) && isTrustedUpdateUrl(release.apkUrl) &&
+        !invalidVersionCode && !incompatiblePackage && !invalidHash;
+      const releaseNotes = typeof release.notes === 'string'
+        ? release.notes
+        : (changelog?.version === release.version && typeof changelog.notes === 'string' ? changelog.notes : '');
+
+      setModal({
+        ...release,
+        type: 'update',
+        version: release.version,
+        notes: releaseNotes,
+        canDownload: downloadable,
+      });
+    } catch (error) {
+      setModal({ type: 'update_error', error: error.message || t('app.updateCheckError') });
+    }
   };
 
   const handleAccept = async () => {
@@ -109,11 +269,111 @@ function AppInner() {
     if (modal.type === 'whats_new') {
       await AsyncStorage.setItem(`seen_notes_${APP_VERSION}`, '1');
       setModal(null);
+    } else if (modal.type === 'update_error' || modal.type === 'up_to_date') {
+      await checkForUpdates();
+    } else if (modal.status === 'permission') {
+      try {
+        await updater.requestInstallPermission();
+      } catch (error) {
+        setModal({ ...modal, error: error.message || t('app.updateError') });
+      }
     } else {
-      await AsyncStorage.setItem(`seen_update_${modal.version}`, '1');
+      await beginUpdate(modal);
+    }
+  };
+
+  const downloadAndInstall = async update => {
+    if (Platform.OS !== 'android' || !updater) throw new Error(t('app.updateUnsupported'));
+    if (!isTrustedUpdateUrl(update.apkUrl) ||
+      (update.apkSha256 && !/^[a-f0-9]{64}$/i.test(update.apkSha256))) {
+      throw new Error(t('app.updateUnavailable'));
+    }
+    if (downloadTaskRef.current) return;
+    const fileName = `yfitops-${update.version}.apk`;
+    if (!FileSystem.cacheDirectory) throw new Error(t('app.updateError'));
+    const fileUri = `${FileSystem.cacheDirectory}${fileName}`;
+    await FileSystem.deleteAsync(fileUri, { idempotent: true });
+    setModal({ ...update, type: 'update', status: 'downloading', progress: 0 });
+
+    const task = FileSystem.createDownloadResumable(
+      update.apkUrl,
+      fileUri,
+      {},
+      progress => {
+        const total = progress.totalBytesExpectedToWrite;
+        const percent = total > 0 ? Math.min(100, Math.floor(progress.totalBytesWritten / total * 100)) : null;
+        setModal(current => current?.version === update.version ? { ...current, progress: percent } : current);
+      }
+    );
+    downloadTaskRef.current = task;
+    downloadCancelledRef.current = false;
+    setDownloadTask(task);
+    let installerLaunched = false;
+    try {
+      const result = await task.downloadAsync();
+      if (!result && downloadCancelledRef.current) return;
+      if (!result || result.status !== 200) throw new Error(t('app.updateDownloadError'));
+      let installUri = result.uri || fileUri;
+      const file = await FileSystem.getInfoAsync(installUri);
+      if (!file.exists || !file.size) throw new Error(t('app.updateDownloadError'));
+      let archive;
+      try {
+        archive = await updater.validateApk(installUri, update.apkSha256 || null);
+      } catch (error) {
+        const message = String(error?.message || '');
+        if (!/private.{0,30}cache|cache.{0,30}private|privad.{0,30}cach[eé]|cach[eé].{0,30}privad/i.test(message)
+          || !installUri.startsWith('file://')) {
+          throw error;
+        }
+        installUri = decodeURIComponent(installUri.slice('file://'.length));
+        archive = await updater.validateApk(installUri, update.apkSha256 || null);
+      }
+      if (archive.packageName !== 'com.musicapp' ||
+        archive.versionName !== update.version ||
+        archive.versionCode <= APP_VERSION_CODE ||
+        (update.versionCode !== undefined && Number(update.versionCode) !== archive.versionCode)) {
+        throw new Error(t('app.updateInvalidPackage'));
+      }
+      setModal({ ...update, type: 'update', status: 'installing', progress: 100 });
+      await updater.installApk(installUri, update.apkSha256 || null);
+      installerLaunched = true;
+    } finally {
+      downloadTaskRef.current = null;
+      setDownloadTask(null);
+      if (!installerLaunched) await FileSystem.deleteAsync(fileUri, { idempotent: true }).catch(() => {});
+    }
+  };
+
+  const beginUpdate = async update => {
+    try {
+      if (update.canDownload === false || !isTrustedUpdateUrl(update.apkUrl) ||
+        (update.apkSha256 && !/^[a-f0-9]{64}$/i.test(update.apkSha256))) {
+        throw new Error(t('app.updateUnavailable'));
+      }
+      if (downloadTaskRef.current) return;
+      if (!(await updater.canRequestInstallPackages())) {
+        pendingUpdateRef.current = update;
+        setModal({ ...update, type: 'update', status: 'permission' });
+        return;
+      }
+      await downloadAndInstall(update);
+    } catch (error) {
+      pendingUpdateRef.current = null;
+      if (!downloadCancelledRef.current) {
+        setModal({ ...update, type: 'update', error: error.message || t('app.updateError') });
+      }
+    }
+  };
+
+  const cancelUpdate = async () => {
+    pendingUpdateRef.current = null;
+    downloadCancelledRef.current = true;
+    try {
+      await downloadTaskRef.current?.cancelAsync().catch(() => {});
+    } finally {
+      downloadTaskRef.current = null;
+      setDownloadTask(null);
       setModal(null);
-      Linking.openURL(SERVER_URL).catch(() => {});
-      BackHandler.exitApp();
     }
   };
 
@@ -121,11 +381,9 @@ function AppInner() {
     if (!modal) return;
     if (modal.type === 'whats_new') {
       await AsyncStorage.setItem(`seen_notes_${APP_VERSION}`, '1');
-      setModal(null);
-    } else {
-      setModal(null);
-      BackHandler.exitApp();
     }
+    pendingUpdateRef.current = null;
+    setModal(null);
   };
 
   const statusBarStyle = colors.statusBar;
@@ -154,7 +412,12 @@ function AppInner() {
       {!isOnline && <OfflineBanner />}
       {token ? (
         <MusicProvider token={token} onLogout={handleLogout}>
-          <MainScreen onLogout={handleLogout} />
+          <MainScreen
+            onLogout={handleLogout}
+            onCheckUpdates={checkForUpdates}
+            sharedLink={sharedLink}
+            onSharedLinkHandled={setSharedLink}
+          />
           <AchievementToast />
           <RateLimitWarningToast />
           <StatusBar style={statusBarStyle} backgroundColor={colors.bg0} />
@@ -165,29 +428,39 @@ function AppInner() {
           <StatusBar style={statusBarStyle} backgroundColor={colors.bg0} />
         </>
       )}
-      {modal && <AppModal modal={modal} onAccept={handleAccept} onClose={handleClose} />}
+      {modal && <AppModal modal={modal} onAccept={handleAccept} onClose={handleClose} onRetryCheck={checkForUpdates} onCancelDownload={cancelUpdate} downloading={Boolean(downloadTask)} />}
     </SafeAreaProvider>
   );
 }
 
-function AppModal({ modal, onAccept, onClose }) {
+function AppModal({ modal, onAccept, onClose, onRetryCheck, onCancelDownload, downloading }) {
   const isWhatsNew = modal.type === 'whats_new';
+  const isChecking = modal.type === 'checking';
+  const isUpToDate = modal.type === 'up_to_date';
+  const isCheckError = modal.type === 'update_error';
+  const isDownloading = modal.status === 'downloading';
+  const isInstalling = modal.status === 'installing';
+  const needsPermission = modal.status === 'permission';
   const { colors } = useTheme();
   const t = useT();
   const styles = makeStyles(colors);
+  const handleRequestClose = () => {
+    if (isDownloading) onCancelDownload();
+    else if (!isChecking && !isInstalling) onClose();
+  };
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible transparent animationType="fade" onRequestClose={handleRequestClose}>
       <View style={styles.overlay}>
         <View style={styles.card}>
           <View style={styles.emojiWrap}>
             <Text style={styles.emoji}>{isWhatsNew ? '🎉' : '🚀'}</Text>
           </View>
           <Text style={styles.title}>
-            {isWhatsNew ? t('app.whatsNew', modal.version) : t('app.updateAvailable')}
+            {isWhatsNew ? t('app.whatsNew', modal.version) : isChecking ? t('app.updateChecking') : isUpToDate ? t('app.upToDate') : isCheckError ? t('app.updateCheckFailed') : t('app.updateAvailable')}
           </Text>
-          <View style={styles.badge}>
+          {!isChecking && !isCheckError && <View style={styles.badge}>
             <Text style={styles.badgeText}>v{modal.version}</Text>
-          </View>
+          </View>}
           {isWhatsNew && modal.notes ? (
             <View style={styles.notesBox}>
               <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 200 }}>
@@ -200,14 +473,57 @@ function AppModal({ modal, onAccept, onClose }) {
             </View>
           ) : !isWhatsNew ? (
             <Text style={styles.desc}>
-              {t('app.updateDesc')}
+              {modal.error || (needsPermission
+                ? t('app.updatePermission')
+                : isDownloading
+                  ? t('app.updateDownloading', modal.progress ?? 0)
+                  : isInstalling
+                    ? t('app.updateInstalling')
+                    : isChecking
+                      ? t('app.updateCheckingDesc')
+                      : isUpToDate
+                        ? t('app.upToDateDesc')
+                        : isCheckError
+                          ? t('app.updateCheckError')
+                          : modal.canDownload === false
+                            ? t('app.updateUnavailable')
+                            : t('app.updateDesc'))}
             </Text>
           ) : null}
-          <TouchableOpacity style={styles.btnPrimary} onPress={onAccept} activeOpacity={0.85}>
-            <Text style={styles.btnPrimaryText}>{isWhatsNew ? t('app.great') : t('app.updateNow')}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.btnSecondary} onPress={onClose} activeOpacity={0.7}>
-            <Text style={styles.btnSecondaryText}>{isWhatsNew ? t('app.close') : t('app.closeApp')}</Text>
+          {!isWhatsNew && modal.notes && !isChecking && !isUpToDate && !isCheckError && (
+            <View style={styles.notesBox}>
+              <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 140 }}>
+                {modal.notes.split('\n').map((line, i) => (
+                  <View key={i} style={styles.noteLine}>
+                    <Text style={styles.noteText}>{line}</Text>
+                  </View>
+                ))}
+              </ScrollView>
+            </View>
+          )}
+          {isChecking && <ActivityIndicator color="#1ed760" size="large" />}
+          {isDownloading && (
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, { width: `${modal.progress ?? 4}%` }]} />
+            </View>
+          )}
+          {isWhatsNew || (!isChecking && !isDownloading && !isInstalling && modal.canDownload !== false && !isUpToDate && !isCheckError) ? (
+            <TouchableOpacity style={styles.btnPrimary} onPress={onAccept} activeOpacity={0.85}>
+              <Text style={styles.btnPrimaryText}>{isWhatsNew ? t('app.great') : needsPermission ? t('app.updatePermissionButton') : modal.error ? t('app.updateRetry') : t('app.updateNow')}</Text>
+            </TouchableOpacity>
+          ) : null}
+          {isCheckError && (
+            <TouchableOpacity style={styles.btnPrimary} onPress={onRetryCheck} activeOpacity={0.85}>
+              <Text style={styles.btnPrimaryText}>{t('app.updateRetry')}</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity
+            style={styles.btnSecondary}
+            onPress={isDownloading ? onCancelDownload : onClose}
+            activeOpacity={0.7}
+            disabled={isInstalling || isChecking}
+          >
+            <Text style={styles.btnSecondaryText}>{isDownloading ? t('app.updateCancel') : t('app.close')}</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -234,4 +550,6 @@ const makeStyles = (c) => StyleSheet.create({
   btnPrimaryText: { color: '#000', fontWeight: '800', fontSize: 16 },
   btnSecondary: { paddingVertical: 11, width: '100%', alignItems: 'center' },
   btnSecondaryText: { color: c.textFaint, fontWeight: '600', fontSize: 14 },
+  progressTrack: { width: '100%', height: 9, borderRadius: 5, backgroundColor: c.bg1, overflow: 'hidden', marginBottom: 16 },
+  progressFill: { height: '100%', borderRadius: 5, backgroundColor: '#1ed760' },
 });

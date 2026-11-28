@@ -1,19 +1,63 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { shallow } from 'zustand/shallow';
 import useMusicStore from './store/MusicStore';
 import useSettingsStore from './store/SettingsStore';
 import { useT } from './i18n';
-import { pcVersion, pcChangelog, pcVerify } from './api';
+import { pcVersion, pcChangelog, pcVerify, pcImportSharedPlaylist, pcAcceptCollaboratorInvite, SERVER_URL } from './api';
 import LoginScreen from './components/LoginScreen';
 import Sidebar from './components/Sidebar';
+import HomeView from './components/HomeView';
 import SongsView from './components/SongsView';
 import FavoritesView from './components/FavoritesView';
 import PlaylistsView from './components/PlaylistsView';
+import RadioView from './components/RadioView';
 import ProfileView from './components/ProfileView';
 import SettingsView from './components/SettingsView';
 import PlayerBar from './components/PlayerBar';
+import NowPlayingPanel from './components/NowPlayingPanel';
 import AchievementToast from './components/AchievementToast';
 import RateLimitWarningToast from './components/RateLimitWarningToast';
+import './spotify.css';
+
+function isNewerVersion(candidate, current) {
+  const parse = value => String(value || '').split('.').map(part => Number.parseInt(part, 10));
+  const next = parse(candidate);
+  const installed = parse(current);
+  if (next.length !== 3 || installed.length !== 3 || [...next, ...installed].some(Number.isNaN)) return false;
+  for (let index = 0; index < 3; index++) {
+    if (next[index] !== installed[index]) return next[index] > installed[index];
+  }
+  return false;
+}
+
+function getSharedLink(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'yfitops:' || !['playlist', 'collaborator'].includes(url.hostname)) return null;
+    const token = url.pathname.slice(1);
+    return /^[a-f\d]{64}$/i.test(token) ? { type: url.hostname, token } : null;
+  } catch {
+    return null;
+  }
+}
+
+function ToolbarIcon({ name }) {
+  const paths = {
+    menu: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
+    back: <path d="m15 18-6-6 6-6" />,
+    forward: <path d="m9 18 6-6-6-6" />,
+    home: <><path d="m3 10 9-7 9 7" /><path d="M5 9v11h14V9M9 20v-6h6v6" /></>,
+    search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.2 4.2" /></>,
+    library: <><path d="M4 5.5h15a1.5 1.5 0 0 1 1.5 1.5v11.5H5.5A1.5 1.5 0 0 1 4 17V5.5Z" /><path d="M4 8.5h16M8 5.5v14" /></>,
+    headphones: <><path d="M3 13v-1a9 9 0 0 1 18 0v1" /><path d="M3 13h4v7H5a2 2 0 0 1-2-2v-5Zm18 0h-4v7h2a2 2 0 0 0 2-2v-5Z" /></>,
+    profile: <><circle cx="12" cy="8" r="3.5" /><path d="M4.5 20a7.5 7.5 0 0 1 15 0" /></>,
+  };
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {paths[name]}
+    </svg>
+  );
+}
 
 // Barra de título custom (frameless window)
 function TitleBar() {
@@ -21,7 +65,9 @@ function TitleBar() {
   return (
     <div style={titleStyles.bar}>
       {/* Región draggable — ocupa todo el espacio */}
-      <div style={titleStyles.drag} />
+      <div style={titleStyles.drag}>
+        <span className="titlebar-brand">YFITOPS</span>
+      </div>
       {/* Botones de ventana */}
       <div style={titleStyles.controls}>
         <button style={titleStyles.btn} onClick={() => window.electronAPI?.minimize()} title={t('title.minimize')}>─</button>
@@ -70,31 +116,122 @@ function OfflineBanner() {
 }
 
 export default function App() {
-  // Selector con comparación superficial: sin esto, App() (y por tanto
-  // TODA la app, ya que React re-renderiza los hijos por defecto)
-  // se volvía a renderizar 4 veces por segundo mientras sonaba una
-  // canción, porque el store también guarda "position" (el progreso de
-  // la barra) y cualquier cambio en el store, aunque sea uno que este
-  // componente no usa, disparaba el render. Con el selector, App solo
-  // reacciona cuando token/login/currentSong cambian de verdad.
-  const { token, login, currentSong } = useMusicStore(
-    state => ({ token: state.token, login: state.login, currentSong: state.currentSong }),
+  // Selector con comparación superficial para evitar renders por cambios
+  // de progreso del reproductor que esta vista no necesita.
+  const { token, login, currentSong, remotePlayback, username, logout, activeListeners, profile } = useMusicStore(
+    state => ({
+      token: state.token,
+      login: state.login,
+      currentSong: state.currentSong,
+      remotePlayback: state.remotePlayback,
+      username: state.username,
+      logout: state.logout,
+      activeListeners: state.activeListeners,
+      profile: state.profile,
+    }),
     shallow
   );
-  const { isOnline } = useSettingsStore();
+  const { isOnline, profilePicture } = useSettingsStore(
+    state => ({ isOnline: state.isOnline, profilePicture: state.profilePicture }),
+    shallow
+  );
+  const accountAvatarUrl = profile?.avatarUrl
+    ? `${SERVER_URL}${profile.avatarUrl}`
+    : profilePicture;
   const t = useT();
-  const [tab, setTab] = useState('songs');
+  const [tab, setTab] = useState('home');
+  const [navigationHistory, setNavigationHistory] = useState(['home']);
+  const [historyIndex, setHistoryIndex] = useState(0);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [playlistToOpen, setPlaylistToOpen] = useState(null);
+  const [incomingSharedLink, setIncomingSharedLink] = useState(null);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef(null);
   const [checking, setChecking] = useState(true);
   const [appVersion, setAppVersion] = useState(null);
   const [serverVersion, setServerVersion] = useState(null);
   const [showUpdatePrompt, setShowUpdatePrompt] = useState(false);
+  const [updateRelease, setUpdateRelease] = useState(null);
+  const [updateProgress, setUpdateProgress] = useState(null);
+  const [updateError, setUpdateError] = useState('');
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [showChangelog, setShowChangelog] = useState(false);
   const [changelogNotes, setChangelogNotes] = useState('');
+
+  const navigate = useCallback((nextTab, { preserveSearch = false } = {}) => {
+    if (nextTab !== tab) {
+      const nextHistory = [...navigationHistory.slice(0, historyIndex + 1), nextTab];
+      setNavigationHistory(nextHistory);
+      setHistoryIndex(nextHistory.length - 1);
+    }
+    setTab(nextTab);
+    if (nextTab !== 'songs' && !preserveSearch) setSearchQuery('');
+    setAccountMenuOpen(false);
+  }, [tab, navigationHistory, historyIndex]);
+
+  const navigateBack = () => {
+    if (historyIndex <= 0) return;
+    const nextIndex = historyIndex - 1;
+    setHistoryIndex(nextIndex);
+    setTab(navigationHistory[nextIndex]);
+  };
+
+  const navigateForward = () => {
+    if (historyIndex >= navigationHistory.length - 1) return;
+    const nextIndex = historyIndex + 1;
+    setHistoryIndex(nextIndex);
+    setTab(navigationHistory[nextIndex]);
+  };
+
+  const openPlaylist = useCallback((playlist, type) => {
+    setPlaylistToOpen({ playlist, type });
+    navigate('playlists');
+  }, [navigate]);
+  const clearPlaylistToOpen = useCallback(() => setPlaylistToOpen(null), []);
+
+  useEffect(() => window.electronAPI?.onDeepLink?.(url => {
+    const sharedLink = getSharedLink(url);
+    if (sharedLink) setIncomingSharedLink(sharedLink);
+  }), []);
+
+  useEffect(() => {
+    if (!token || !incomingSharedLink) return undefined;
+    let active = true;
+    const accept = incomingSharedLink.type === 'collaborator'
+      ? pcAcceptCollaboratorInvite(token, incomingSharedLink.token).then(playlist => ({ playlist, created: false }))
+      : pcImportSharedPlaylist(token, incomingSharedLink.token);
+    accept
+      .then(async result => {
+        if (!active) return;
+        await useMusicStore.getState().fetchAll(token);
+        if (!active) return;
+        openPlaylist(result.playlist, 'manual');
+        setIncomingSharedLink(null);
+      })
+      .catch(error => {
+        if (!active) return;
+        window.alert(error.message || 'No se pudo abrir la playlist compartida');
+        setIncomingSharedLink(null);
+      });
+    return () => { active = false; };
+  }, [token, incomingSharedLink, openPlaylist]);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return undefined;
+    const closeOnOutsideClick = event => {
+      if (!accountMenuRef.current?.contains(event.target)) setAccountMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', closeOnOutsideClick);
+    return () => document.removeEventListener('pointerdown', closeOnOutsideClick);
+  }, [accountMenuOpen]);
 
   // Inicializar ajustes (tema, foto de perfil, descargas, conectividad)
   useEffect(() => {
     useSettingsStore.getState().init();
   }, []);
+
+  useEffect(() => window.electronAPI?.onUpdateDownloadProgress?.(setUpdateProgress), []);
 
   // Al arrancar: recuperar sesión guardada en disco
   useEffect(() => {
@@ -138,18 +275,17 @@ export default function App() {
         if (!server?.version) return;
 
         setServerVersion(server.version);
+        if (window.electronAPI?.platform === 'win32' && isNewerVersion(server.version, localVersion)) {
+          setUpdateRelease(server);
+          setShowUpdatePrompt(true);
+          return;
+        }
         const currentLocalVersion = localVersion || (await window.electronAPI?.getAppVersion().catch(() => null));
         const isFirstRun = !localStorage.getItem('yfitops_first_run');
 
         if (isFirstRun) {
           localStorage.setItem('yfitops_first_run', '1');
         }
-
-        // ❌ CAMBIO: No bloquear si versiones no coinciden, solo mostrar notificación
-        // if (currentLocalVersion && server.version && currentLocalVersion !== server.version) {
-        //   setShowUpdatePrompt(true);
-        //   return;
-        // }
 
         // ✅ Mostrar changelog solo en primera ejecución si versiones coinciden
         if (isFirstRun && currentLocalVersion && server.version && currentLocalVersion === server.version) {
@@ -167,11 +303,35 @@ export default function App() {
     checkAppVersion();
   }, [token]);
 
+  const startUpdate = async () => {
+    setUpdateError('');
+    setUpdateProgress({ received: 0, total: null, percent: 0 });
+    setDownloadingUpdate(true);
+    try {
+      if (!updateRelease?.exeUrl || !updateRelease?.exeSha256) {
+        throw new Error(t('update.error'));
+      }
+      await window.electronAPI.downloadInstallUpdate(updateRelease.exeUrl, updateRelease.exeSha256);
+    } catch (error) {
+      setUpdateError(error.message || t('update.error'));
+      setDownloadingUpdate(false);
+    }
+  };
+
+  const cancelUpdate = async () => {
+    try {
+      await window.electronAPI?.cancelUpdateDownload();
+    } finally {
+      setDownloadingUpdate(false);
+      setUpdateProgress(null);
+    }
+  };
+
   if (checking) {
     return (
-      <div style={{ width: '100vw', height: '100vh', background: 'var(--bg0)', display: 'flex', flexDirection: 'column' }}>
+      <div className="desktop-app">
         <TitleBar />
-        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div className="startup-loading">
           <span style={{ color: 'var(--text-dim)', fontSize: 14 }}>{t('app.loading')}</span>
         </div>
       </div>
@@ -180,9 +340,9 @@ export default function App() {
 
   if (!token) {
     return (
-      <div style={{ width: '100vw', height: '100vh', background: 'var(--bg0)', display: 'flex', flexDirection: 'column' }}>
+      <div className="desktop-app">
         <TitleBar />
-        <div style={{ flex: 1, overflow: 'hidden' }}>
+        <div className="login-stage">
           <LoginScreen />
         </div>
       </div>
@@ -190,29 +350,119 @@ export default function App() {
   }
 
   const renderView = () => {
-    if (tab === 'songs')     return <SongsView />;
+    if (tab === 'home')      return <HomeView navigate={navigate} onSelectPlaylist={openPlaylist} />;
+    if (tab === 'songs')     return <SongsView search={searchQuery} />;
     if (tab === 'favorites') return <FavoritesView />;
-    if (tab === 'playlists') return <PlaylistsView />;
+    if (tab === 'playlists') return (
+      <PlaylistsView
+        initialPlaylist={playlistToOpen}
+        onInitialPlaylistOpened={clearPlaylistToOpen}
+      />
+    );
+    if (tab === 'radio') return <RadioView />;
     if (tab === 'profile')   return <ProfileView />;
     if (tab === 'settings')  return <SettingsView appVersion={appVersion} />;
     return null;
   };
 
   return (
-    <div style={styles.root}>
+    <div className="desktop-app">
       <TitleBar />
       <AchievementToast />
       <RateLimitWarningToast />
       {!isOnline && <OfflineBanner />}
-      <div style={styles.body}>
-        <Sidebar tab={tab} setTab={setTab} />
-        <div style={styles.main}>
-          <div style={{ ...styles.content, paddingBottom: currentSong ? 96 : 0 }}>
+      <header className="spotify-toolbar">
+        <div className="toolbar-leading">
+          <button type="button" className="toolbar-icon-button toolbar-menu-button" onClick={() => setSidebarCollapsed(value => !value)} aria-label={t('navigation.toggleSidebar')} title={t('navigation.toggleSidebar')}>
+            <ToolbarIcon name="menu" />
+          </button>
+          <div className="toolbar-history">
+            <button type="button" className="toolbar-icon-button" onClick={navigateBack} disabled={historyIndex === 0} aria-label={t('navigation.back')} title={t('navigation.back')}>
+              <ToolbarIcon name="back" />
+            </button>
+            <button type="button" className="toolbar-icon-button" onClick={navigateForward} disabled={historyIndex >= navigationHistory.length - 1} aria-label={t('navigation.forward')} title={t('navigation.forward')}>
+              <ToolbarIcon name="forward" />
+            </button>
+          </div>
+        </div>
+
+        <div className="toolbar-center">
+          <button type="button" className={`toolbar-home-button${tab === 'home' ? ' active' : ''}`} onClick={() => navigate('home')} aria-label={t('home.title')} title={t('home.title')}>
+            <ToolbarIcon name="home" />
+          </button>
+          <label className="global-search">
+            <ToolbarIcon name="search" />
+            <input
+              value={searchQuery}
+              onFocus={() => navigate('songs', { preserveSearch: true })}
+              onChange={event => {
+                const value = event.target.value;
+                setSearchQuery(value);
+                if (tab !== 'songs') navigate('songs', { preserveSearch: true });
+              }}
+              placeholder={t('globalSearch.placeholder')}
+              aria-label={t('globalSearch.placeholder')}
+            />
+            {searchQuery && (
+              <button type="button" onClick={() => setSearchQuery('')} aria-label={t('globalSearch.clear')}>×</button>
+            )}
+          </label>
+          <button type="button" className="toolbar-library-button" onClick={() => navigate('playlists')} aria-label={t('nav.playlists')} title={t('nav.playlists')}>
+            <ToolbarIcon name="library" />
+          </button>
+        </div>
+
+        <div className="toolbar-trailing">
+          {activeListeners > 0 && (
+            <span className="toolbar-listeners" title={t('sidebar.listening', activeListeners)}>
+              <ToolbarIcon name="headphones" /><span>{activeListeners}</span>
+            </span>
+          )}
+          <div className="account-menu-wrap" ref={accountMenuRef}>
+            <button
+              type="button"
+              className="toolbar-account-button"
+              onClick={() => setAccountMenuOpen(value => !value)}
+              aria-label={t('account.openMenu')}
+              aria-expanded={accountMenuOpen}
+              title={username || t('nav.profile')}
+            >
+              {accountAvatarUrl
+                ? <img src={accountAvatarUrl} alt="" />
+                : <span>{username?.[0]?.toUpperCase() || <ToolbarIcon name="profile" />}</span>
+              }
+            </button>
+            {accountMenuOpen && (
+              <div className="account-menu" role="menu">
+                <div className="account-menu-heading">
+                  <strong>{username || t('nav.profile')}</strong>
+                  <small>YFitops</small>
+                </div>
+                <button type="button" role="menuitem" onClick={() => navigate('profile')}>{t('nav.profile')}</button>
+                <button type="button" role="menuitem" onClick={() => navigate('settings')}>{t('nav.settings')}</button>
+                <div className="account-menu-divider" />
+                <button type="button" role="menuitem" onClick={logout}>{t('sidebar.logout')}</button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+      <div className={`desktop-workspace${currentSong || remotePlayback ? ' has-player' : ''}`}>
+        <Sidebar
+          tab={tab}
+          navigate={navigate}
+          onSelectPlaylist={openPlaylist}
+          onToggleCollapsed={() => setSidebarCollapsed(value => !value)}
+          collapsed={sidebarCollapsed}
+        />
+        <main className="desktop-main">
+          <div className={`desktop-content${currentSong || remotePlayback ? ' has-player' : ''}`}>
             {renderView()}
           </div>
-          {currentSong && <PlayerBar />}
-        </div>
+        </main>
+        {currentSong && !remotePlayback && <NowPlayingPanel />}
       </div>
+      {(currentSong || remotePlayback) && <PlayerBar />}
 
       {showUpdatePrompt && (
         <div style={styles.modalOverlay}>
@@ -222,13 +472,31 @@ export default function App() {
               {t('update.localVersion')} {appVersion || '—'}<br />
               {t('update.serverVersion')} {serverVersion || '—'}
             </p>
+            {downloadingUpdate && (
+              <>
+                <p style={styles.modalText}>
+                  {t('update.downloading', updateProgress?.percent)}
+                  {updateProgress?.total ? ` (${(updateProgress.received / 1024 / 1024).toFixed(1)} / ${(updateProgress.total / 1024 / 1024).toFixed(1)} MB)` : ''}
+                </p>
+                <div style={styles.progressTrack}>
+                  <div style={{ ...styles.progressFill, width: `${updateProgress?.percent ?? 4}%` }} />
+                </div>
+              </>
+            )}
+            {updateError && <p style={styles.updateError}>{updateError}</p>}
             <div style={styles.modalActions}>
-              <button style={styles.primaryBtn} onClick={() => window.electronAPI?.openExternal('https://yfitops.duckdns.org')}>
-                {t('update.download')}
-              </button>
-              <button style={styles.secondaryBtn} onClick={() => setShowUpdatePrompt(false)}>
-                {t('update.continueAnyway')}
-              </button>
+              {!downloadingUpdate && (
+                <button style={styles.primaryBtn} onClick={startUpdate}>
+                  {t('update.download')}
+                </button>
+              )}
+              {downloadingUpdate ? (
+                <button style={styles.secondaryBtn} onClick={cancelUpdate}>{t('update.cancelDownload')}</button>
+              ) : (
+                <button style={styles.secondaryBtn} onClick={() => setShowUpdatePrompt(false)}>
+                  {t('update.continueAnyway')}
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -255,25 +523,10 @@ export default function App() {
 }
 
 const styles = {
-  root: {
-    display: 'flex', flexDirection: 'column',
-    width: '100vw', height: '100vh',
-    background: 'var(--bg0)', overflow: 'hidden',
-  },
   offlineBanner: {
     flexShrink: 0, padding: '8px 20px',
     background: '#ff555518', borderBottom: '1px solid #ff555540',
     color: '#ff8080', fontSize: 12.5, fontWeight: 700, textAlign: 'center',
-  },
-  body: {
-    flex: 1, display: 'flex', overflow: 'hidden',
-  },
-  main: {
-    flex: 1, display: 'flex', flexDirection: 'column',
-    overflow: 'hidden', position: 'relative',
-  },
-  content: {
-    flex: 1, overflowY: 'auto', overflowX: 'hidden',
   },
   modalOverlay: {
     position: 'fixed', inset: 0, background: 'var(--overlay)',
@@ -286,6 +539,9 @@ const styles = {
   modalTitle: { margin: 0, fontSize: 22, color: 'var(--text)' },
   modalText: { marginTop: 16, lineHeight: 1.6, color: 'var(--text-secondary)', fontSize: 14 },
   modalActions: { marginTop: 24, display: 'flex', gap: 12, flexWrap: 'wrap' },
+  progressTrack: { width: '100%', height: 9, borderRadius: 5, background: 'var(--bg3)', overflow: 'hidden', margin: '0 0 16px' },
+  progressFill: { height: '100%', borderRadius: 5, background: 'var(--accent)' },
+  updateError: { color: '#ff8080', fontSize: 13, margin: '0 0 12px' },
   primaryBtn: {
     background: '#1ed760', color: '#000', border: 'none', borderRadius: 10,
     padding: '12px 18px', cursor: 'pointer', fontWeight: 700, minWidth: 180,

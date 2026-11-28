@@ -3,6 +3,7 @@ import { shallow } from 'zustand/shallow';
 import useMusicStore from '../store/MusicStore';
 import useSettingsStore from '../store/SettingsStore';
 import { useT } from '../i18n';
+import { SERVER_URL, pcDeleteProfileAvatar, pcUploadProfileAvatar } from '../api';
 
 // ── Tarjeta de estadística ───────────────────────────────────
 function StatCard({ icon, label, value, hint }) {
@@ -73,11 +74,13 @@ function fmtSeconds(totalSeconds, t) {
 export default function ProfileView() {
   const {
     username,
+    token, profile,
     achievements, achievementsLoading, stats, statsLoading,
     fetchAchievements, fetchStats, claimAchievement,
   } = useMusicStore(
     state => ({
       username: state.username,
+      token: state.token, profile: state.profile,
       achievements: state.achievements, achievementsLoading: state.achievementsLoading,
       stats: state.stats, statsLoading: state.statsLoading,
       fetchAchievements: state.fetchAchievements, fetchStats: state.fetchStats,
@@ -128,6 +131,10 @@ export default function ProfileView() {
     setUploading(true);
     try {
       await uploadProfilePicture(file);
+      const saved = await pcUploadProfileAvatar(token, file);
+      useMusicStore.setState(state => ({
+        profile: { ...(state.profile || {}), avatarUrl: saved.avatarUrl },
+      }));
     } catch (err) {
       setError(err.message || t('profile.picture.errorGeneric'));
     } finally {
@@ -135,6 +142,14 @@ export default function ProfileView() {
       e.target.value = '';
     }
   };
+  const handlePicRemove = async () => {
+    await removeProfilePicture();
+    await pcDeleteProfileAvatar(token);
+    useMusicStore.setState(state => ({
+      profile: { ...(state.profile || {}), avatarUrl: null },
+    }));
+  };
+  const avatarUrl = profile?.avatarUrl ? `${SERVER_URL}${profile.avatarUrl}` : profilePicture;
 
   // ── Estadísticas: todas reales, calculadas en el servidor a partir del
   // historial de escucha (nada de valores "Próximamente"). ─────────────
@@ -175,8 +190,8 @@ export default function ProfileView() {
       <section style={styles.section}>
         <div style={styles.profileRow}>
           <div style={styles.avatarWrap}>
-            {profilePicture
-              ? <img src={profilePicture} style={styles.avatarImg} alt="" />
+            {avatarUrl
+              ? <img src={avatarUrl} style={styles.avatarImg} alt="" />
               : <div style={styles.avatarEmpty}>👤</div>
             }
           </div>
@@ -188,7 +203,7 @@ export default function ProfileView() {
                 {uploading ? t('profile.picture.uploading') : (profilePicture ? t('profile.picture.change') : t('profile.picture.upload'))}
               </button>
               {profilePicture && (
-                <button style={styles.secondaryBtn} onClick={removeProfilePicture}>
+                <button style={styles.secondaryBtn} onClick={handlePicRemove}>
                   {t('profile.picture.remove')}
                 </button>
               )}
@@ -230,6 +245,20 @@ export default function ProfileView() {
             title={stats?.mostPlayedPlaylist?.name}
             subtitle={stats?.mostPlayedPlaylist ? (stats.mostPlayedPlaylist.type === 'folder' ? t('profile.stats.collectionTypeFolder') : t('profile.stats.collectionTypeManual')) : null}
             plays={stats?.mostPlayedPlaylist ? stats.mostPlayedPlaylist.playCount : null}
+            emptyText={statsLoading ? t('profile.stats.loading') : t('profile.stats.noDataYet')}
+          />
+          <HighlightCard
+            icon="🎤"
+            label={t('profile.stats.mostPlayedArtist')}
+            title={stats?.mostPlayedArtist?.name}
+            plays={stats?.mostPlayedArtist ? stats.mostPlayedArtist.playCount : null}
+            emptyText={statsLoading ? t('profile.stats.loading') : t('profile.stats.noDataYet')}
+          />
+          <HighlightCard
+            icon="🎼"
+            label={t('profile.stats.mostPlayedGenre')}
+            title={stats?.mostPlayedGenre?.name}
+            plays={stats?.mostPlayedGenre ? stats.mostPlayedGenre.playCount : null}
             emptyText={statsLoading ? t('profile.stats.loading') : t('profile.stats.noDataYet')}
           />
         </div>

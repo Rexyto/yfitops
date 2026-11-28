@@ -25,8 +25,8 @@ export default function UsersPage({ user }: UsersPageProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [newUsername, setNewUsername] = useState('');
-  const [newPassword, setNewPassword] = useState('');
   const [creating, setCreating] = useState(false);
+  const [temporaryCredential, setTemporaryCredential] = useState<{ username: string; password: string } | null>(null);
   const [statsFor, setStatsFor] = useState<User | null>(null);
   const [stats, setStats] = useState<UserStats | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
@@ -47,7 +47,7 @@ export default function UsersPage({ user }: UsersPageProps) {
       const res = await fetch('/web/users', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: newUsername, password: newPassword })
+        body: JSON.stringify({ username: newUsername })
       });
       if (!res.ok) {
         const data = await res.json();
@@ -56,11 +56,36 @@ export default function UsersPage({ user }: UsersPageProps) {
       const newUser = await res.json();
       setUsers(prev => [...prev, newUser]);
       setNewUsername('');
-      setNewPassword('');
+      setTemporaryCredential({ username: newUser.username, password: newUser.temporaryPassword });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error desconocido');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const resetPassword = async (target: User) => {
+    if (!window.confirm(`¿Generar una contraseña temporal nueva para ${target.username}? Las sesiones abiertas se cerrarán.`)) return;
+    setError('');
+    try {
+      const response = await fetch(`/web/users/${encodeURIComponent(target.id)}/reset-password`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'No se pudo restablecer la contraseña');
+      setTemporaryCredential({ username: data.username, password: data.temporaryPassword });
+    } catch (resetError) {
+      setError(resetError instanceof Error ? resetError.message : 'No se pudo restablecer la contraseña');
+    }
+  };
+
+  const copyTemporaryPassword = async () => {
+    if (!temporaryCredential) return;
+    try {
+      await navigator.clipboard.writeText(temporaryCredential.password);
+    } catch {
+      setError('No se pudo copiar la contraseña. Selecciónala y cópiala manualmente.');
     }
   };
 
@@ -111,22 +136,15 @@ export default function UsersPage({ user }: UsersPageProps) {
             onChange={e => setNewUsername(e.target.value)}
             required
           />
-          <input
-            className="input"
-            type="password"
-            placeholder="Contraseña"
-            value={newPassword}
-            onChange={e => setNewPassword(e.target.value)}
-            required
-          />
           <button className="btn btn-primary" type="submit" disabled={creating}>
-            {creating ? 'Creando...' : 'Crear'}
+            {creating ? 'Creando...' : 'Crear y generar clave temporal'}
           </button>
         </form>
+        <p className="page-subtitle" style={{ marginTop: '0.75rem' }}>La clave temporal se muestra una sola vez. El usuario tendrá que cambiarla al entrar desde cualquier app.</p>
       </div>
 
       {statsFor && (
-        <div className="card" style={{ marginBottom: '1.5rem', borderLeft: '3px solid var(--accent)' }}>
+        <div className="card" style={{ marginBottom: '1.5rem' }}>
           <div className="card-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span>Estadísticas de {statsFor.username}</span>
             <button className="btn btn-secondary" onClick={() => setStatsFor(null)} style={{ padding: '0.35rem 0.8rem', fontSize: '0.78rem' }}>
@@ -204,6 +222,13 @@ export default function UsersPage({ user }: UsersPageProps) {
                   <td style={{ textAlign: 'right' }}>
                     <button
                       className="btn btn-secondary"
+                      onClick={() => resetPassword(u)}
+                      style={{ padding: '0.4rem 0.9rem', fontSize: '0.78rem', marginRight: 6 }}
+                    >
+                      Restablecer contraseña
+                    </button>
+                    <button
+                      className="btn btn-secondary"
                       onClick={() => viewStats(u)}
                       style={{ padding: '0.4rem 0.9rem', fontSize: '0.78rem', marginRight: 6 }}
                     >
@@ -221,6 +246,22 @@ export default function UsersPage({ user }: UsersPageProps) {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {temporaryCredential && (
+        <div className="admin-modal-backdrop" role="presentation" onMouseDown={event => {
+          if (event.target === event.currentTarget) setTemporaryCredential(null);
+        }}>
+          <section className="admin-metadata-modal" role="dialog" aria-modal="true" aria-labelledby="temporary-password-title">
+            <h3 id="temporary-password-title">Acceso de {temporaryCredential.username}</h3>
+            <p className="admin-muted">Esta clave temporal solo se muestra una vez.</p>
+            <p>Entrégale esta clave al usuario por un canal seguro. Al iniciar sesión se le pedirá crear una contraseña nueva.</p>
+            <input className="input" type="text" readOnly value={temporaryCredential.password} onFocus={event => event.currentTarget.select()} />
+            <div className="admin-metadata-actions">
+              <button type="button" className="btn btn-secondary" onClick={copyTemporaryPassword}>Copiar</button>
+              <button type="button" className="btn btn-primary" onClick={() => setTemporaryCredential(null)}>Hecho</button>
+            </div>
+          </section>
         </div>
       )}
     </div>

@@ -8,8 +8,10 @@
 
 - [Base URL](#base-url)
 - [Autenticación](#autenticación)
+- [Esquema de base de datos](#esquema-de-base-de-datos)
 - [Rutas globales](#rutas-globales)
 - [API Móvil `/api/`](#api-móvil-api)
+- [Vinculación e importación de Spotify](#vinculación-e-importación-de-spotify)
 - [API PC `/pc/`](#api-pc-pc)
 - [API Web `/web/`](#api-web-web)
 - [API Bot `/bot/`](#api-bot-bot)
@@ -24,7 +26,7 @@
 http://localhost:6666
 ```
 
-Usa la URL HTTPS de la instalación. `http://localhost:6666` solo sirve como ejemplo local. Las rutas que no sean API pueden devolver la web; no asumas que todas las respuestas de error tienen el mismo formato JSON.
+Usa la URL HTTPS de la instalación. `http://localhost:6666` solo sirve como ejemplo local. Las rutas inexistentes de `/api`, `/pc`, `/web` y `/bot` devuelven JSON de error normalizado.
 
 ---
 
@@ -43,9 +45,25 @@ Cada plataforma usa su propio mecanismo de autenticación. Los tokens de `/api`,
 
 Los permisos se indican en cada grupo. Las rutas administrativas que lo requieren responden `403` si la cuenta no tiene permisos.
 
+## Esquema de base de datos
+
+Para una instalación nueva, importa [`servidor/schema.sql`](./servidor/schema.sql) en una base de datos vacía. Contiene las tablas principales y auxiliares vigentes, además de registrar las migraciones de esta versión. El archivo SQL crea las tablas que falten cuando se ejecuta, pero el servidor no lo importa automáticamente: debe ejecutarse manualmente una vez antes de iniciar la aplicación. No lo ejecutes sobre una base existente.
+
+En bases existentes, el servidor aplica automáticamente al arrancar las migraciones incrementales pendientes, sin reemplazar los datos. Para aplicarlas manualmente antes de iniciar la versión nueva, ejecuta desde la carpeta `servidor`:
+
+```bash
+npm run db:migrate
+```
+
+Haz una copia de seguridad antes de actualizar una base existente. Una instalación nueva que ya importó `schema.sql` no necesita ejecutar manualmente `db:migrate`.
+
+`playlist_shared_imports` garantiza una copia única por usuario/enlace y `playlist_collaborator_invites` almacena invitaciones revocables. Estas tablas no tienen claves foráneas a `playlists`; las rutas de eliminación limpian sus registros explícitamente porque el almacenamiento de playlists heredado puede reescribir esa tabla.
+
 ### Guía rápida para clientes
 
 No hay endpoints públicos de registro: `/api/login`, `/pc/login` y `/web/login` autentican cuentas ya creadas por el operador del servidor.
+
+Al crear o restablecer una cuenta desde el panel, el administrador recibe una contraseña temporal que solo se muestra en esa respuesta. Si el inicio de sesión responde `{ "mustChangePassword": true }`, no entrega una sesión normal: el cliente debe completar el cambio obligatorio en el endpoint de su plataforma.
 
 Los ejemplos usan JSON UTF-8 y la raíz del servidor como origen. Sustituye `https://tu-servidor.example` por tu URL real. Las apps móviles/de PC deben usar su prefijo de API de forma consistente: los JWT de `/api` y `/pc` usan secretos distintos, por lo que no son intercambiables.
 
@@ -59,18 +77,28 @@ curl -i "$BASE_URL/api/songs?search=artista" \
   -H 'Authorization: Bearer <token-devuelto-por-login>'
 ```
 
-Para endpoints JSON con cuerpo, envía `Content-Type: application/json`; el límite del cuerpo JSON es 100 KiB. El servidor no parsea `application/x-www-form-urlencoded`. Para subir archivos, usa `multipart/form-data` con el nombre de campo indicado en el endpoint y deja que la herramienta HTTP genere el boundary. Las respuestas de error no tienen un formato global uniforme; consulta los status documentados por endpoint y conserva el cuerpo de error recibido.
+Para endpoints JSON con cuerpo, envía `Content-Type: application/json`; el límite del cuerpo JSON es 100 KiB. El servidor no parsea `application/x-www-form-urlencoded`. Para subir archivos, usa `multipart/form-data` con el nombre de campo indicado en el endpoint y deja que la herramienta HTTP genere el boundary.
+
+Todas las respuestas incluyen el identificador de petición en `X-Request-Id`. Los errores JSON usan la forma `{ "error": "mensaje seguro", "code": "MACHINE_CODE", "message": "mensaje seguro", "requestId": "uuid" }`; `error` conserva compatibilidad con clientes existentes. Los errores internos nunca incluyen trazas ni valores internos. Los logs de acceso y error incluyen el mismo ID.
 
 Los valores `url` y `coverUrl` de canción/playlist son rutas relativas al origen, no URLs absolutas. Resuélvelas contra `BASE_URL` (por ejemplo, `/canciones/archivo.mp3`). Los endpoints de medios estáticos no requieren token:
 
 | Ruta pública | Contenido |
 |---|---|
 | `GET /canciones/:archivo` | Audio de biblioteca y portadas derivadas de metadatos/subidas |
-| `GET /playlist/:carpeta/:archivo` | Audio y portadas de una playlist de carpeta |
+| `GET /playlist/:carpeta/:archivo` | Multimedia heredada que siga en la carpeta; el audio migrado se sirve desde la biblioteca global |
 | `GET /portadas/:archivo` | Carátulas personalizadas; puede incluir subdirectorios como `admin-playlists/` |
 | `GET /downloads/:archivo` | Descargas estáticas publicadas por el servidor |
 
-`GET /app.apk` es distinto: requiere la cookie `web_token` y descarga el APK configurado en el servidor. No hay una API paginada ni un parámetro `limit`/`offset`; las rutas de listado devuelven el conjunto completo.
+Para diagnosticar audio en una red residencial, prueba la URL de audio real por separado de la imagen. Un rango válido debe responder `206 Partial Content` y `Content-Range`; comprueba también `200`, `416`, `Content-Type` y si el proxy/router cambia el comportamiento entre Wi-Fi y datos móviles. En Windows:
+
+```powershell
+curl.exe --range 0-1023 -D - -o NUL "https://tu-servidor.example/canciones/archivo.mp3"
+```
+
+Los logs `[REQUEST]` incluyen el mismo `X-Request-Id`, estado HTTP y, para `/canciones/` y `/playlist/`, los valores `Range`/`Content-Range`. Un `200` al pedir un rango puede indicar que un proxy no respeta solicitudes parciales; `416` requiere revisar el rango y el tamaño/archivo servido. Que una portada cargue correctamente no demuestra que la ruta de audio, los rangos ni la entrega del stream funcionen.
+
+`GET /app.apk` es distinto: requiere la cookie `web_token` y descarga el APK de compatibilidad configurado en el servidor. Los APK de lanzamiento integrados se sirven mediante la URL HTTPS de `apkUrl` en los metadatos de versión. Las rutas de playlist de carpeta admiten listado ligero y páginas de canciones.
 
 ### Formatos comunes
 
@@ -80,6 +108,7 @@ Los valores `url` y `coverUrl` de canción/playlist son rutas relativas al orige
   "id": "1712345678901",
   "title": "Título",
   "artist": "Artista",
+  "genre": "Pop",
   "album": "Álbum",
   "duration": 213.4,
   "filename": "1712345678901-cancion.mp3",
@@ -89,7 +118,7 @@ Los valores `url` y `coverUrl` de canción/playlist son rutas relativas al orige
 }
 ```
 
-`coverUrl` puede ser `null`; `duration` se expresa en segundos. `uploadDate` es una fecha serializada como texto. Una canción dentro de una playlist de carpeta usa los mismos campos principales pero no siempre incluye `uploadDate`.
+`genre` es una cadena opcional para clientes antiguos; puede contener varios géneros separados por comas. `coverUrl` puede ser `null`; `duration` se expresa en segundos. `uploadDate` es una fecha serializada como texto. Una canción dentro de una playlist de carpeta usa los mismos campos principales pero no siempre incluye `uploadDate`.
 
 #### Playlist manual (`Playlist`)
 ```json
@@ -100,11 +129,22 @@ Los valores `url` y `coverUrl` de canción/playlist son rutas relativas al orige
   "coverColor": "#1DB954",
   "coverUrl": null,
   "userId": "uuid-del-usuario",
-  "createdAt": "2026-09-26T10:00:00.000Z"
+  "ownerUsername": "usuario",
+  "ownerAvatarUrl": "/portadas/portadas_perfil/avatar.webp",
+  "createdAt": "2026-09-26T10:00:00.000Z",
+  "visibility": "private",
+  "collaborators": [
+    {
+      "userId": "uuid-colaborador",
+      "username": "colaborador",
+      "avatarUrl": "/portadas/portadas_perfil/colaborador.webp",
+      "permission": "edit"
+    }
+  ]
 }
 ```
 
-En playlists manuales, `songs` es un array de IDs tanto al enviar como al recibir. `coverUrl` puede faltar en datos antiguos. Las playlists de carpeta tienen `id`, `name`, `folderName`, `songs` (objetos Song), `coverUrl`, `totalDuration`, `source`, `createdAt` y `updatedAt`; su ID no tiene formato contractual UUID.
+En playlists manuales, `songs` es un array de IDs tanto al enviar como al recibir. `coverUrl` puede faltar en datos antiguos. `ownerUsername`/`ownerAvatarUrl` describen al propietario y cada colaborador incluye `avatarUrl` (puede ser `null`) además de su identidad y permiso. `visibility` es `private` o `public`; los endpoints de playlist no exponen el token bearer. Las playlists de carpeta tienen `id`, `name`, `folderName`, `songs` (objetos Song), `coverUrl`, `totalDuration`, `source`, `createdAt` y `updatedAt`; su ID no tiene formato contractual UUID.
 
 **Errores de autenticación y rate limit**
 
@@ -116,7 +156,7 @@ En playlists manuales, `songs` es un array de IDs tanto al enviar como al recibi
 | `404` | Recurso no encontrado en rutas que comprueban existencia |
 | `409` | Nombre de usuario duplicado o canción repetida donde se valida |
 | `429` | Límite de solicitudes superado; puede incluir `Retry-After` en segundos |
-| `500` | Error interno; la forma del cuerpo de error depende de la ruta |
+| `500` | Error interno; siempre usa `code: "INTERNAL_ERROR"` y un mensaje genérico |
 
 ---
 
@@ -124,12 +164,42 @@ En playlists manuales, `songs` es un array de IDs tanto al enviar como al recibi
 
 ### `GET /health`
 
-Comprueba que el servidor está activo.
+Compatibilidad: indica que el proceso HTTP puede responder. No comprueba dependencias.
 
 **Respuesta**
 ```json
 { "status": "OK" }
 ```
+
+---
+
+### `GET /health/live`
+
+Comprobación de liveness del proceso HTTP. No consulta MySQL ni el almacenamiento.
+
+```json
+{ "status": "alive" }
+```
+
+### `GET /health/ready`
+
+Comprueba MySQL con `SELECT 1` y que las rutas de almacenamiento requeridas existen, son directorios y permiten lectura/escritura. Devuelve `200` si está listo o `503` si alguna categoría no está disponible. La respuesta no revela rutas ni detalles de conexión.
+
+```json
+{
+  "status": "unavailable",
+  "ready": false,
+  "checks": { "database": "available", "storage": "unavailable" }
+}
+```
+
+Usa `/health/live` para reinicios del proceso y `/health/ready` para retirar temporalmente una instancia del tráfico.
+
+---
+
+### `GET /status/public`
+
+Datos públicos de disponibilidad, mantenimiento e incidentes. No requiere autenticación y solo expone categorías, estado, textos publicados explícitamente y actualizaciones con marca de tiempo; nunca detalles internos. La página web está disponible en `GET /status` con `Accept: text/html`; las peticiones JSON existentes a `GET /status` siguen recibiendo métricas.
 
 ---
 
@@ -148,13 +218,13 @@ Devuelve métricas generales del servidor.
 }
 ```
 
-`GET /status` y `GET /api/status` son públicos. `status: "OK"` indica que la ruta respondió; no es una comprobación completa de todos los servicios.
+`GET /status` (cuando no solicita HTML) y `GET /api/status` son públicos. `status: "OK"` indica que la ruta respondió; no es una comprobación completa de todos los servicios.
 
 ---
 
 ## API Móvil `/api/`
 
-Las rutas privadas requieren `Authorization: Bearer <token>` salvo el login. Excepciones: `GET /api/status` es público y `GET /api/stats` usa la cookie web y exige rol `superadmin`.
+Las rutas privadas requieren `Authorization: Bearer <token>` salvo el login y el cambio obligatorio de contraseña (`POST /api/password/change`). Excepciones adicionales: `GET /api/status` es público y `GET /api/stats` usa la cookie web y exige rol `superadmin`.
 
 ---
 
@@ -169,12 +239,28 @@ Inicia sesión y devuelve un JWT.
 { "username": "string", "password": "string" }
 ```
 
-**Respuesta**
+**Respuesta normal**
 ```json
 { "token": "...", "username": "user", "id": "uuid" }
 ```
 
-El token expira en 30 días. `400` si faltan username/password; `401` si las credenciales no coinciden; `429` si se excede el rate limit. No hay refresh token ni endpoint para registrar usuario.
+Si hay un cambio obligatorio pendiente, responde `{ "mustChangePassword": true, "username": "user" }` sin token. El token normal expira en 30 días e incluye la versión de credenciales para permitir revocar sesiones. `400` si faltan username/password; `401` si las credenciales no coinciden; `429` si se excede el rate limit. No hay refresh token ni endpoint público para registrar usuario.
+
+#### `POST /api/password/change`
+
+No requiere sesión: valida el nombre de usuario y la contraseña temporal actual, guarda la nueva contraseña y devuelve un JWT normal.
+
+**Body**
+```json
+{
+  "username": "user",
+  "currentPassword": "contraseña-temporal",
+  "newPassword": "NuevaContraseña#2026",
+  "confirmPassword": "NuevaContraseña#2026"
+}
+```
+
+La nueva contraseña debe tener entre 12 y 128 caracteres, no contener espacios y cubrir al menos 3 de estas clases: minúsculas, mayúsculas, números y símbolos. Debe coincidir con `confirmPassword` y ser distinta de la temporal. Responde `400` si faltan campos o la nueva contraseña no cumple; `401` si la cuenta o la clave temporal no son válidas; `409` si la cuenta no tiene un cambio obligatorio pendiente.
 
 ---
 
@@ -196,18 +282,30 @@ Valida el token actual.
 #### `GET /api/version`
 
 ```json
-{ "version": "1.0.0", "apkUrl": "https://..." }
+{
+  "version": "1.5.0",
+  "versionCode": 15,
+  "packageName": "com.musicapp",
+  "apkUrl": "https://...",
+  "apkSha256": "...",
+  "notes": "...",
+  "pc": { "version": "1.4.0", "exeUrl": "https://...", "exeSha256": "...", "notes": "..." }
+}
 ```
 
-Devuelve toda la configuración de versiones; puede contener también `pc`. Requiere JWT móvil. Si no hay configuración, los valores por defecto son `{ "version": "1.0.0", "apkUrl": "" }`.
+Devuelve el documento unificado `data/updates.json`, solo para Android y PC. Android usa `version`, `versionCode`, `packageName`, `apkUrl`, `apkSha256` y `notes`. Para instalar una actualización, `versionCode` debe superar el instalado, el ID debe seguir siendo `com.musicapp` y el APK debe firmarse con la clave ya usada por la instalación. TV no usa esta API.
 
 #### `GET /api/changelog`
 
 ```json
-{ "version": "1.0.1", "notes": "..." }
+{
+  "version": "1.5.0",
+  "notes": "...",
+  "pc": { "version": "1.4.0", "notes": "..." }
+}
 ```
 
-Devuelve el objeto completo de notas de actualización, requiere JWT móvil y usa valores vacíos si no hay configuración.
+Devuelve las notas incluidas en `updates.json`, requiere JWT móvil y usa valores vacíos si no hay configuración.
 
 #### `GET /api/ping`
 
@@ -223,9 +321,15 @@ Devuelve el objeto completo de notas de actualización, requiere JWT móvil y us
 
 #### `GET /api/songs`
 
-Devuelve las canciones de la biblioteca principal. Acepta `?search=query`; filtra por título y artista (no por álbum).
+Devuelve las canciones de la biblioteca global (`servidor/playlist/global/`). Acepta `?search=query`; filtra sin distinguir mayúsculas por título, artista, álbum y género. La búsqueda no devuelve resultados hasta que el cliente introduce una consulta.
 
-**Respuesta** — Array de objetos canción con `id`, `title`, `artist`, `album`, `duration`, `filename`, `url`, `coverUrl` y `uploadDate`.
+**Respuesta** — Array de objetos canción con `id`, `title`, `artist`, `genre`, `album`, `duration`, `filename`, `url`, `coverUrl` y `uploadDate`.
+
+Los clientes pueden agrupar localmente el catálogo por `artist` y mostrar las canciones de un artista sin una ruta adicional.
+
+#### `GET /api/radio/next`
+
+Requiere JWT móvil. Devuelve una canción aleatoria de la biblioteca global; `?excludeId=<id>` evita repetir la canción indicada cuando existe otra disponible. Si no queda ninguna alternativa, devuelve una canción de nuevo. Responde `404` cuando la biblioteca está vacía y `400` si `excludeId` supera 255 caracteres. La respuesta usa el formato `Song`.
 
 ---
 
@@ -241,13 +345,7 @@ Solo incluye IDs del array `users.songs` que también estén en la biblioteca pr
 
 #### `POST /api/upload`
 
-Sube un archivo de audio.
-
-**Body** — `multipart/form-data` con campo `audio`. Extensiones admitidas: `.mp3`, `.m4a`, `.wav`, `.flac` y `.ogg`. El servidor extrae metadatos/duración, asocia la canción al usuario y evalúa sus logros. No hay límite de tamaño configurado para esta subida.
-
-**Respuesta** — Objeto `Song`. Si ya hay una canción con el mismo nombre de archivo, responde con la canción existente. Si falta el archivo, devuelve `400`.
-
-No hay límite de tamaño configurado para esta subida. Si el tipo de archivo no es aceptado, la respuesta de error depende del servidor.
+La ruta de usuario está deshabilitada y responde `403`. La biblioteca global solo se modifica desde el panel web de superadministrador; la subida por lotes está en `POST /web/admin/tasks/uploads`.
 
 ---
 
@@ -260,9 +358,7 @@ Edita los metadatos de una canción.
 { "title": "string?", "artist": "string?", "album": "string?" }
 ```
 
-**Respuesta** — Objeto `Song` actualizado.
-
-`404` si la canción no existe. Cualquier usuario con JWT móvil puede editar canciones globales; los campos no se validan por tipo.
+La ruta de usuario está deshabilitada y responde `403`; la edición del catálogo corresponde al panel web de administración.
 
 ---
 
@@ -270,7 +366,7 @@ Edita los metadatos de una canción.
 
 Elimina una canción.
 
-También quita su ID de favoritos y de la lista de canciones subidas de todos los usuarios. No elimina ese ID de playlists manuales.
+La ruta de usuario está deshabilitada y responde `403`; la eliminación de canciones globales corresponde al panel web de administración.
 
 **Respuesta**
 ```json
@@ -283,13 +379,7 @@ También quita su ID de favoritos y de la lista de canciones subidas de todos lo
 
 #### `POST /api/songs/:id/cover`
 
-Actualiza la portada de una canción.
-
-**Body** — `multipart/form-data` con campo `cover` (PNG, JPG, JPEG o WEBP; máximo 8 MiB). El servidor convierte la imagen a WebP (máximo 1200 px por lado), la guarda en `portadas/` como `Título - Artista.webp` y actualiza `coverUrl`, para que canciones con el mismo título y artista puedan reutilizarla. Requiere `ffmpeg`; si la conversión falla, responde `500` y conserva la portada anterior.
-
-**Respuesta** — Objeto `Song` actualizado.
-
-Responde `400` si falta el archivo y `404` si no existe la canción. No valida el contenido real de la imagen ni limita su tamaño.
+La ruta de usuario está deshabilitada y responde `403`; solo el panel web de administración puede cambiar metadatos o portadas de canciones.
 
 ---
 
@@ -300,6 +390,8 @@ Responde `400` si falta el archivo y `404` si no existe la canción. No valida e
 **Respuesta** — `string[]` con los IDs de canciones favoritas.
 
 Si no se encuentra el usuario en la consulta, responde `[]`.
+
+En Android, el cliente presenta estos IDs como **Canciones que te gustan**, una playlist virtual y privada asociada a la cuenta. No es una fila de `playlists`, no admite edición/compartición mediante las rutas de playlists y su contenido se deriva únicamente de estos favoritos. Este cambio de interfaz no añade ni modifica endpoints.
 
 #### `POST /api/favorites/:id`
 
@@ -329,55 +421,207 @@ Elimina la canción de favoritos.
 
 #### `GET /api/playlists`
 
-Devuelve las playlists creadas por el usuario.
+Devuelve las playlists propias y aquellas donde el usuario es colaborador.
+
+#### `GET /api/playlists/public`
+
+Devuelve las playlists públicas. Requiere JWT móvil.
+
+#### `GET /api/playlists/shared/:token`
+
+Devuelve una playlist compartida mediante su enlace. No requiere JWT; el token del enlace es el permiso de lectura. Responde `404` para tokens inválidos.
+
+La URL web `GET /share/playlist/:token` muestra la playlist. Android puede abrirla directamente mediante App Links verificados; si la solicitud llega al servidor desde Android, este redirige al intent `yfitops://` y usa `/web-share/playlist/:token` como fallback cuando el navegador no puede abrir la app. En PC, la página intenta lanzar automáticamente el protocolo al cargar. `/web-share/playlist/:token` fuerza la vista del navegador.
 
 #### `POST /api/playlists`
 
-Crea una playlist propiedad del usuario autenticado. La ruta no valida que `name` sea no vacío ni comprueba que los IDs de `songs` existan.
+Crea una playlist privada o pública, propiedad del usuario autenticado.
 
 **Body**
 ```json
-{ "name": "string", "songs": ["id1", "id2"], "coverColor": "#RRGGBB" }
+{ "name": "Mi playlist", "songs": ["id1", "id2"], "coverColor": "#1DB954", "visibility": "private" }
 ```
 
-**Respuesta** — Objeto playlist creado.
-
-En `/api`, `id` se genera con `Date.now().toString()` (no es UUID) y `createdAt` es ISO 8601. El cliente debe mandar `songs` como un array de IDs; el servidor no comprueba que existan. `name` se debería mandar como string no vacío y `coverColor` como color CSS, aunque la ruta no los valida.
+`name` debe tener entre 1 y 255 caracteres. `songs` debe ser un array de IDs de canciones existentes. `visibility` admite `private` o `public` (por defecto `private`).
 
 #### `PUT /api/playlists/:id`
 
-Actualiza una playlist existente.
+Actualiza canciones para el propietario o un colaborador con permiso `edit`. Solo el propietario puede cambiar el nombre, color y visibilidad.
 
-**Body** — JSON con cualquier combinación de `name`, `songs`, `coverColor` o `coverUrl`. La ruta fija `id` y `userId` al recurso/usuario autenticado, aunque se envíen en el cuerpo.
+**Body**
+```json
+{ "name": "string?", "songs": ["id1"]?, "coverColor": "#1DB954"?, "visibility": "private" }
+```
 
-**Respuesta** — Objeto playlist actualizado.
+Los IDs de canciones se validan contra la biblioteca global. Devuelve `404` si el usuario no puede editar la playlist.
 
-`404` si no existe o pertenece a otra cuenta.
+#### `POST /api/playlists/:id/cover`
+
+Sube el campo multipart `cover`. Solo el propietario puede cambiar la portada; el servidor la convierte a WebP y la guarda en `portadas/portadas_playlist/`. Requiere `ffmpeg`.
+
+#### `POST /api/playlists/:id/share`
+
+Genera o reutiliza un token de lectura y devuelve `shareToken`, `shareUrl` y `apiUrl`. Solo el propietario puede generar el enlace. Al abrir el enlace con sesión iniciada, la web y las aplicaciones importan una copia privada independiente; si hace falta iniciar sesión, el enlace se aplica al volver a la app.
+
+Al abrir `shareUrl`, Android puede abrir la playlist en la app mediante App Links verificados; si la solicitud llega al servidor, se usa un intent con destino `com.musicapp` y fallback web. En YFitops PC, la página intenta lanzar automáticamente `yfitops://playlist/<token>`; el navegador/Windows puede pedir permiso la primera vez y recordar la elección.
+
+#### `POST /api/playlists/:id/collaborators`
+
+Body: `{ "username": "usuario", "permission": "view" | "edit" }`. Solo el propietario puede añadir o cambiar permisos. La respuesta contiene la lista actualizada de colaboradores con `userId`, `username`, `avatarUrl` y `permission`.
+
+#### `DELETE /api/playlists/:id/collaborators/:username`
+
+Elimina al colaborador indicado. Solo el propietario puede hacerlo.
+
+#### Copias compartidas e invitaciones colaborativas
+
+- `POST /api/playlists/shared/:token/import` requiere JWT móvil y crea o devuelve la copia privada independiente del usuario. No duplica los archivos de audio y es idempotente por usuario/enlace. Devuelve `{ "playlist": Playlist, "created": true | false }`.
+- `POST /api/playlists/:id/collaborator-invites` recibe `{ "permission": "view" | "edit" }` y devuelve `{ "token", "permission", "inviteUrl" }`. Solo el propietario puede crear una invitación. Este enlace añade acceso a la playlist original sincronizada y es distinto del enlace de copia.
+- `GET /api/playlists/collaborator-invites/:token` no requiere JWT; devuelve el nombre de la playlist, propietario y permiso, o `404` si el enlace es inválido/revocado.
+- `POST /api/playlists/collaborator-invites/:token/accept` requiere JWT y añade al usuario como colaborador con el permiso de la invitación. Devuelve la playlist sincronizada; el propietario no puede aceptar su propia invitación.
+- `DELETE /api/playlists/:id/collaborator-invites/:token` revoca la invitación; solo el propietario puede hacerlo. Revocar un enlace no elimina colaboradores que ya lo aceptaron.
+
+Las rutas equivalentes están disponibles bajo `/pc/` (JWT PC) y `/web/` (cookie de sesión web). Los cambios de canciones hechos por el propietario o un colaborador con permiso `edit` se guardan en la misma playlist; PC, Android y TV refrescan las playlists colaborativas al sincronizar la biblioteca.
 
 #### `DELETE /api/playlists/:id`
 
+Elimina una playlist propiedad del usuario autenticado. Responde `{ "success": true }`; la ruta no expone si el ID no existía o pertenecía a otro usuario.
+
+### Perfil e historial
+
+#### `GET /api/profile`
+
+Devuelve `{ "id", "username", "avatarUrl", "bio", "isPublic", "shareStats", "contactEmail" }` para la cuenta autenticada. `avatarUrl` puede ser `null`; tras subir una foto incluye una versión de caché en la query string.
+
+#### `PUT /api/profile`
+
+Actualiza la biografía y las opciones de privacidad de la cuenta autenticada:
+
 ```json
-{ "success": true }
+{ "bio": "Sobre mí", "isPublic": true, "shareStats": false }
 ```
 
-La respuesta es `{ "success": true }` aunque el ID no exista o la playlist pertenezca a otro usuario.
+Los tres campos son obligatorios; `bio` admite hasta 500 caracteres y `shareStats` solo puede ser `true` si `isPublic` también lo es. Devuelve el perfil actualizado y `shareUrl` cuando el perfil es público. La ubicación del editor de biografía en Perfil y de los controles de visibilidad en Privacidad es una decisión de interfaz móvil; ambos usan este mismo contrato.
+
+#### `POST /api/profile/avatar` y `DELETE /api/profile/avatar`
+
+Sube el campo multipart `avatar` o elimina la foto del perfil. Las imágenes se convierten a WebP y reemplazan el archivo anterior en `portadas/portadas_perfil/`. La respuesta de subida incluye `{ "avatarUrl": "/portadas/portadas_perfil/<userId>.webp?v=<version>" }`; la versión nueva evita que las apps sigan mostrando una imagen previamente cacheada.
+
+#### `GET /api/history`
+
+Devuelve las 10 reproducciones recientes del usuario, ordenadas de más reciente a más antigua:
+```json
+[{ "id": "song-id", "title": "Canción", "artist": "Artista", "playedAt": "..." }]
+```
+
+El historial local de Buscar en Android conserva hasta 10 términos y canciones reproducibles, con instantáneas de metadatos; no se sincroniza ni requiere una ruta de API. Las filas de canciones incluyen las acciones existentes de reproducción, favoritos y añadir a playlist. La pantalla de Artistas agrupa los nombres a partir del catálogo de canciones existente; no hay una ruta separada de artistas.
+
+### Vinculación e importación de Spotify
+
+Las rutas equivalentes están disponibles bajo `/api`, `/pc` y `/web`; cada una requiere el mecanismo de autenticación de su plataforma (Bearer móvil, JWT PC o cookie `web_token`). La pantalla web está en `/spotify`. El callback OAuth, que no requiere sesión porque valida el estado temporal emitido para el usuario, es:
+
+```text
+https://tuweb.example/api/spotify/callback
+```
+
+Sustituye `tuweb.example` por el dominio HTTPS de la instalación. La URI final debe añadirse exactamente igual en Spotify Developer Dashboard → app → Settings → Redirect URIs y en `SPOTIFY_REDIRECT_URI`. `SERVER_URL` determina el dominio de `/spotify` al que vuelve el navegador después del callback; en producción debe ser el origen HTTPS público. El servidor solicita los scopes `playlist-read-private` y `playlist-read-collaborative`, utiliza Authorization Code con PKCE y no solicita acceso al perfil ni al correo. Los refresh tokens se cifran con AES-256-GCM usando `SPOTIFY_TOKEN_ENCRYPTION_KEY`. Si vuelve con `spotify=error`, consulta el log del servidor `[SPOTIFY] Falló el callback OAuth` para conocer la causa concreta. En modo de desarrollo, Spotify puede permitir el login pero bloquear las llamadas a la API con 403: añade la cuenta en Spotify Developer Dashboard → app → Settings → Users Management. La cuenta propietaria de la app debe tener Premium. No es necesario hacer pública la playlist.
+
+#### `GET /api/spotify/status`
+
+Devuelve el estado para la cuenta autenticada:
+
+```json
+{
+  "enabled": true,
+  "configured": true,
+  "connected": false,
+  "spotifyDisplayName": null,
+  "contactEmail": "example@example.com",
+  "message": null
+}
+```
+
+Si `SPOTIFY_ENABLED=false`, la respuesta indica `enabled: false`; la interfaz muestra el correo de `CONTACTO`. No se requieren credenciales de Spotify en ese modo.
+
+#### `POST /api/spotify/connect`
+
+Inicia la autorización OAuth. Responde `{ "authorizationUrl": "https://accounts.spotify.com/authorize?..." }`; el cliente debe abrir esa URL en el navegador del sistema. El estado asociado al usuario caduca a los 10 minutos y solo puede consumirse una vez. Si Spotify está deshabilitado o le falta configuración al servidor, responde `503` con un mensaje que incluye `CONTACTO`.
+
+#### `GET /api/spotify/playlists`
+
+Con una cuenta vinculada, devuelve las playlists de Spotify accesibles por esa cuenta (`id`, `name`, `imageUrl`, `trackCount`, `owner` y `collaborative`). El servidor renueva el access token usando el refresh token cifrado.
+
+#### `POST /api/spotify/import`
+
+Importa o actualiza una playlist de Spotify como playlist privada de YFitops. Las canciones se comparan por título y artista normalizados contra la biblioteca global; se conserva el orden y se informa de las pistas no disponibles o que no coinciden. El máximo es 5.000 pistas por importación.
+
+```json
+{ "playlistId": "ID de Spotify" }
+```
+
+Respuesta `201` en la primera importación y `200` al actualizar la lista ya vinculada:
+
+```json
+{
+  "playlistId": "uuid-yfitops",
+  "playlistName": "Mi playlist",
+  "importedSongs": 18,
+  "totalTracks": 20,
+  "truncated": false,
+  "missingSongs": [{ "title": "Canción no disponible", "artist": "Artista" }],
+  "contactEmail": "example@example.com",
+  "created": true
+}
+```
+
+La pantalla construye un `mailto:` con las canciones que faltan y el correo de `CONTACTO`. Una reimportación actualiza las canciones de la misma playlist YFitops, sin cambiar su privacidad ni borrar el resto de playlists. Desvincular Spotify no elimina playlists ya importadas.
+
+#### `DELETE /api/spotify/disconnect`
+
+Elimina localmente la vinculación y el refresh token cifrado; las playlists importadas se conservan. Para revocar el permiso de Spotify, el usuario también puede retirar YFitops desde la página de aplicaciones de su cuenta Spotify.
+
+Sustituye `/api` por `/pc` o `/web` para los endpoints autenticados correspondientes.
 
 ---
 
 #### `GET /api/folderplaylists`
 
-Devuelve playlists de carpeta generadas automáticamente. Cada elemento contiene `id`, `name`, `folderName`, `songs`, `coverUrl`, `totalDuration`, `source`, `createdAt` y `updatedAt`; cada elemento de `songs` es un objeto canción.
+Devuelve metadatos de playlists físicas heredadas que todavía pueden guardarse en una cuenta. Su audio ya puede estar consolidado en `playlist/global/`; las referencias se conservan para esa conversión. Sin parámetros mantiene la respuesta heredada con canciones incluidas. Las apps actuales no muestran estas playlists en Colecciones. Para metadatos ligeros, envía `?includeSongs=false`.
+
+#### `GET /api/folderplaylists/:id/songs`
+
+Página hasta 200 canciones en el orden original. Query: `offset` (0), `limit` (100, máximo 200) y `search` opcional (título, artista, álbum).
+
+```json
+{ "songs": [], "total": 1000, "offset": 0, "limit": 100, "nextOffset": 100, "hasMore": true }
+```
+
+Devuelve `400` ante parámetros de página inválidos y `404` para una playlist inexistente.
 
 #### `POST /api/folderplaylists/sync`
 
-Sincroniza las playlists de carpeta.
+La sincronización desde la API de usuario está deshabilitada y responde `403`. El panel web realiza esta operación mediante una tarea administrativa.
 
-**Respuesta**
-```json
-{ "success": true, "count": 12 }
-```
+### Playlists inteligentes
 
-La sincronización actualiza el inventario de playlists de carpeta a partir de las colecciones disponibles en el servidor. No crea colecciones ni sube audio.
+Las playlists inteligentes se guardan por usuario y se recalculan al consultar sus canciones. Sus reglas se combinan con AND y aceptan:
+
+- `{ "type": "favorites" }`
+- `{ "type": "recentlyPlayed", "days": 30 }`
+- `{ "type": "mostPlayed", "minPlays": 5 }`
+- `{ "type": "notPlayedRecently", "days": 90 }`
+
+La creación/actualización recibe `name`, `rules`, `sortBy` (`title`, `artist`, `addedAt`, `recentlyPlayed`, `playCount`), `sortDirection` (`asc`/`desc`) y `resultLimit` (1–500).
+
+| Ruta | Acción |
+|---|---|
+| `GET /api/smart-playlists` | Listar definiciones |
+| `POST /api/smart-playlists` | Crear |
+| `PUT /api/smart-playlists/:id` | Editar o renombrar |
+| `DELETE /api/smart-playlists/:id` | Eliminar |
+| `GET /api/smart-playlists/:id/songs` | Recalcular y obtener IDs, canciones y `refreshedAt` |
+
+El servidor es la fuente de verdad. Desconectado no se actualizan las reglas; la app puede seguir usando la última instantánea que haya guardado, que permanece congelada hasta reconectar. Esto no modifica playlists manuales.
 
 ---
 
@@ -385,42 +629,34 @@ La sincronización actualiza el inventario de playlists de carpeta a partir de l
 
 #### `POST /api/sync`
 
-Vuelve a sincronizar la biblioteca de canciones con el contenido disponible en el servidor.
-
-**Respuesta**
-```json
-{ "success": true, "added": 3, "removed": 1, "total": 42 }
-```
-
-`removed` cuenta filas quitadas del inventario porque ya no tienen un archivo de audio coincidente. El endpoint no elimina playlists manuales ni archivos físicos.
+La sincronización de catálogo desde la API de usuario está deshabilitada y responde `403`. Usa una tarea del panel de administración (`POST /web/admin/tasks`) para sincronizar la biblioteca.
 
 ---
 
 #### `POST /api/recalculate-durations`
 
-Recalcula la duración de canciones que no la tienen registrada.
-
-**Respuesta**
-```json
-{ "success": true, "updated": 2 }
-```
-
-Solo recalcula canciones cuya duración sea cero, nula o menor que un segundo.
+Deshabilitado para usuarios y responde `403`; el recálculo del catálogo corresponde a una tarea del panel administrativo.
 
 ---
 
 #### `POST /api/refresh-covers`
 
-Actualiza las carátulas personalizadas de canciones de biblioteca y playlists de carpeta. Puede usarse después de cambiar carátulas en el servidor.
-
-**Respuesta**
-```json
-{ "success": true, "updatedLibrary": 5, "matchedInPlaylists": 12, "updated": 17 }
-```
+Deshabilitado para usuarios y responde `403`; solo el panel administrativo puede cambiar portadas del catálogo.
 
 ---
 
 ### Monitoreo y estadísticas
+
+#### `POST /api/performance`
+
+Informa del tiempo entre solicitar una reproducción y empezar a escuchar.
+
+**Body**
+```json
+{ "metricType": "playback_start", "durationMs": 1250 }
+```
+
+`durationMs` debe ser un entero entre 0 y 300000. Responde `202 { "recorded": true }` o `400` ante valores no válidos. Requiere JWT móvil. La medición no incluye ID de usuario ni canción.
 
 #### `POST /api/heartbeat`
 
@@ -433,11 +669,15 @@ Informa del estado de reproducción del cliente. Mantiene el conteo de oyentes a
   "isPlaying": true,
   "elapsedMs": 12400,
   "playlistId": "uuid?",
-  "playlistType": "manual"
+  "playlistType": "manual",
+  "deviceId": "stable-client-id",
+  "positionMs": 84500,
+  "durationMs": 210000,
+  "song": { "id": "uuid", "title": "Canción", "artist": "Artista", "url": "/canciones/audio.mp3" }
 }
 ```
 
-`playlistId` y `playlistType` son **opcionales** (compatibles con clientes antiguos que no los manden). Si se incluyen mientras suena una canción de esa playlist, se registra para las estadísticas de "playlist más escuchada". `playlistType` acepta `"manual"` (playlist creada por el usuario, por defecto) o `"folder"` (colección automática de `playlist/`).
+`playlistId` y `playlistType` son **opcionales** (compatibles con clientes antiguos que no los manden). Si se incluyen mientras suena una canción de esa playlist, se registra para las estadísticas de "playlist más escuchada". `playlistType` acepta `"manual"` (playlist creada por el usuario, por defecto) o `"folder"` (colección automática de `playlist/`). `deviceId`, `positionMs`, `durationMs` y `song` son opcionales; los clientes actuales los envían para sincronizar la reproducción en PC y móvil.
 
 `songId` puede ser `null` al detener la reproducción; `isPlaying` debe ser booleano. El cuerpo no se valida campo a campo. `elapsedMs` debe ser el tiempo transcurrido desde el heartbeat anterior, no la posición total de la canción. Solo se acumula si es un número mayor que `0` y menor que `7.200.000`; se redondea a segundos. El servidor lo suma incluso si `isPlaying` es `false`, así que envía `0` cuando el intervalo fue una pausa. Una canción cuenta como nueva reproducción cuando `isPlaying` es verdadero y el `songId` difiere del último heartbeat conocido para ese usuario. Pausar/reanudar la misma canción no vuelve a incrementar reproducciones.
 
@@ -455,6 +695,30 @@ Informa del estado de reproducción del cliente. Mantiene el conteo de oyentes a
 `newAchievements` casi siempre es un array vacío `[]`; sólo trae contenido en el heartbeat exacto donde se desbloquea un logro nuevo, para que el cliente pueda mostrar una notificación sin hacer polling aparte. `warning` normalmente no aparece en la respuesta; solo se incluye cuando este usuario se está acercando al límite de peticiones (ver [Rate limiting y protección anti-spam](#rate-limiting-y-protección-anti-spam)), como aviso antes de un bloqueo real.
 
 `activeListeners` cuenta cuentas con un `songId` recibido en los últimos 180 segundos; un estado pausado con `songId` también cuenta durante ese intervalo. Es un conteo de cuentas, no de conexiones/dispositivos.
+
+#### Estado y control de reproducción multidispositivo
+
+`GET /api/playback?deviceId=<id>` devuelve el estado activo de la cuenta y, si hay una acción pendiente dirigida al dispositivo solicitado, la consume y la devuelve una sola vez.
+
+```json
+{
+  "session": {
+    "deviceId": "stable-client-id",
+    "deviceType": "pc",
+    "songId": "uuid",
+    "song": { "id": "uuid", "title": "Canción", "artist": "Artista", "url": "/canciones/audio.mp3" },
+    "isPlaying": true,
+    "positionMs": 84500,
+    "durationMs": 210000,
+    "updatedAt": 1795875000000
+  },
+  "command": null
+}
+```
+
+`session` es `null` si no hay una reproducción reciente. El dispositivo que informe una reproducción activa pasa a ser el dispositivo de salida; el estado caduca tras 120 segundos sin heartbeat. `positionMs` se estima entre heartbeats. El estado y las órdenes se guardan temporalmente en memoria del servidor, no en MySQL.
+
+`POST /api/playback/control` recibe `sourceDeviceId`, `targetDeviceId` y `action`. `action` acepta `pause`, `play`, `next`, `previous` o `transfer`. Las primeras cuatro órdenes controlan el dispositivo que está reproduciendo; `transfer` pausa la salida actual y manda al dispositivo solicitante la canción y posición para continuar allí. Devuelve `{ "accepted": true }`; responde `409` si el dispositivo objetivo ya no tiene una sesión activa o no hay datos de canción para transferir, y `400` ante valores no válidos. Requiere JWT móvil.
 
 ---
 
@@ -553,11 +817,13 @@ Devuelve las estadísticas de escucha del usuario autenticado.
     { "date": "2026-06-11", "seconds": 2400 }
   ],
   "mostPlayedSong": { "id": "...", "title": "...", "artist": "...", "playCount": 42 },
-  "mostPlayedPlaylist": { "id": "...", "type": "manual", "name": "...", "playCount": 12 }
+  "mostPlayedPlaylist": { "id": "...", "type": "manual", "name": "...", "playCount": 12 },
+  "mostPlayedArtist": { "name": "...", "playCount": 80 },
+  "mostPlayedGenre": { "name": "...", "playCount": 120 }
 }
 ```
 
-`dailyListening` consulta desde la fecha de hace 30 días hasta hoy, por lo que puede incluir hasta 31 fechas contando ambos extremos. `mostPlayedSong` y `mostPlayedPlaylist` son `null` si el usuario todavía no tiene reproducciones registradas. `currentStreak` son los días consecutivos con algo de escucha (no se rompe sólo porque hoy aún no hayas abierto la app).
+`dailyListening` consulta desde la fecha de hace 30 días hasta hoy, por lo que puede incluir hasta 31 fechas contando ambos extremos. `mostPlayedSong`, `mostPlayedPlaylist`, `mostPlayedArtist` y `mostPlayedGenre` son `null` si no hay reproducciones válidas. Las playlists destacadas son colecciones virtuales; reproducciones históricas de carpetas importadas se atribuyen a su playlist virtual sin eliminar el registro original. `currentStreak` son los días consecutivos con algo de escucha (no se rompe sólo porque hoy aún no hayas abierto la app).
 
 ---
 
@@ -602,7 +868,7 @@ No requiere autenticación. Métricas generales del servidor, equivalente al `GE
 
 ## API PC `/pc/`
 
-Todos los endpoints salvo `POST /pc/login` requieren autenticación. Aceptan `Authorization: Bearer <token>` o la cookie `pc_token`. El login devuelve un JWT válido durante 30 días, pero no establece esa cookie.
+Todos los endpoints salvo `POST /pc/login` y `POST /pc/password/change` requieren autenticación. Las rutas privadas aceptan `Authorization: Bearer <token>` o la cookie `pc_token`. El login devuelve un JWT válido durante 30 días, pero no establece esa cookie.
 
 ---
 
@@ -620,7 +886,11 @@ Todos los endpoints salvo `POST /pc/login` requieren autenticación. Aceptan `Au
 { "token": "...", "username": "user", "id": "uuid" }
 ```
 
-El token dura 30 días y solo autentica rutas `/pc/*`. `400` si faltan campos, `401` si las credenciales no coinciden y `500` ante error de servidor.
+Si el usuario debe cambiar su contraseña, devuelve `{ "mustChangePassword": true, "username": "user" }` sin token. El token normal dura 30 días, solo autentica rutas `/pc/*` e incluye la versión de credenciales para revocar sesiones. `400` si faltan campos, `401` si las credenciales no coinciden y `500` ante error de servidor.
+
+#### `POST /pc/password/change`
+
+No requiere sesión. Recibe `username`, `currentPassword`, `newPassword` y `confirmPassword`; valida la clave temporal y devuelve `{ "token": "...", "username": "...", "id": "..." }` al completar el cambio. La contraseña nueva debe cumplir la política descrita en [`POST /api/password/change`](#post-apipasswordchange). Responde `400`, `401` o `409` ante datos/política inválidos, clave temporal incorrecta o cuenta sin cambio pendiente.
 
 #### `GET /pc/verify`
 
@@ -637,18 +907,23 @@ El token dura 30 días y solo autentica rutas `/pc/*`. `400` si faltan campos, `
 #### `GET /pc/version`
 
 ```json
-{ "version": "1.0.0", "exeUrl": "https://..." }
+{
+  "version": "1.4.0",
+  "exeUrl": "https://servidor.example/app.exe",
+  "exeSha256": "...",
+  "notes": "..."
+}
 ```
 
-Devuelve el objeto de versión PC configurado; si no está definido, los campos son `version: "1.0.0"` y `exeUrl: ""`.
+Devuelve el subobjeto `pc` de `data/updates.json`; si no existe, usa `{ "version": "1.0.0", "exeUrl": "" }`. Requiere JWT PC. Samsung TV no llama a esta ruta para comprobar actualizaciones.
 
 #### `GET /pc/changelog`
 
 ```json
-{ "version": "1.0.1", "notes": "..." }
+{ "version": "1.4.0", "notes": "..." }
 ```
 
-Devuelve las notas PC configuradas; si no existen, responde `{ "version": "1.0.0", "notes": "" }`.
+Devuelve las notas PC de `updates.json`. Si no existen, responde `{ "version": "1.0.0", "notes": "" }`. Requiere JWT PC. Samsung TV no llama a esta ruta.
 
 ---
 
@@ -656,7 +931,11 @@ Devuelve las notas PC configuradas; si no existen, responde `{ "version": "1.0.0
 
 #### `GET /pc/songs`
 
-Acepta `?search=query`, buscando sin distinguir mayúsculas en título, artista y álbum. Devuelve un array de objetos `Song` de la biblioteca.
+Acepta `?search=query`, buscando sin distinguir mayúsculas en título, artista, álbum y género. Devuelve un array de objetos `Song` de la biblioteca.
+
+#### `GET /pc/radio/next`
+
+Requiere JWT PC. Devuelve una canción aleatoria de la biblioteca global; `?excludeId=<id>` evita repetir la canción actual si hay más canciones disponibles. Responde `404` cuando no hay canciones y `400` si el identificador de exclusión supera 255 caracteres.
 
 #### `GET /pc/mysongs`
 
@@ -673,6 +952,8 @@ Devuelve `404` si no se encuentra la cuenta autenticada y `500` ante error de se
 #### `GET /pc/favorites`
 
 Devuelve array de IDs de canciones favoritas.
+
+El endpoint conserva el contrato de IDs por cuenta; no crea una playlist manual ni hace públicos los favoritos.
 
 #### `POST /pc/favorites/:id`
 
@@ -696,18 +977,20 @@ Eliminar un ID ausente no produce error. `404` si no se encuentra la cuenta aute
 
 #### `GET /pc/playlists`
 
-Devuelve array de playlists del usuario.
+Devuelve playlists propias y playlists donde el usuario sea colaborador.
+
+#### `GET /pc/playlists/public` y `GET /pc/playlists/shared/:token`
+
+La primera devuelve playlists públicas y requiere JWT PC. La segunda obtiene una playlist por token compartido y no requiere JWT.
 
 #### `POST /pc/playlists`
 
 **Body**
 ```json
-{ "name": "string", "songs": [], "coverColor": "#RRGGBB" }
+{ "name": "Mi playlist", "songs": ["id1"], "coverColor": "#1DB954", "visibility": "private" }
 ```
 
-**Respuesta** — Objeto playlist creado.
-
-El servidor genera un ID UUID, usa `Mi Playlist`, `[]` y `#1DB954` como valores por defecto para `name`, `songs` y `coverColor`. `songs` es una lista de IDs; `createdAt` se devuelve como fecha.
+`name` es obligatorio (máximo 255 caracteres); `songs` solo puede contener IDs presentes en la biblioteca global. `visibility` admite `private` o `public`, por defecto `private`.
 
 #### `PUT /pc/playlists/:id`
 
@@ -716,35 +999,58 @@ El servidor genera un ID UUID, usa `Mi Playlist`, `[]` y `#1DB954` como valores 
 { "name": "string?", "songs": []?, "coverColor": "string?" }
 ```
 
-Acepta una combinación de campos de playlist. El servidor conserva el ID y el propietario originales. `404` si no existe o pertenece a otro usuario.
+El propietario o un colaborador `edit` puede cambiar canciones. Solo el propietario puede cambiar nombre, color y visibilidad. `404` si el usuario no puede editar.
 
 **Respuesta** — Objeto playlist actualizado.
 
 #### `DELETE /pc/playlists/:id`
 
-```json
-{ "success": true }
-```
+`DELETE` elimina únicamente playlists propias. El éxito se devuelve como `{ "success": true }`.
 
-La respuesta no confirma si se encontró una playlist propiedad del usuario; un ID inexistente o ajeno también devuelve éxito.
+`POST /pc/playlists/:id/cover` sube el campo multipart `cover`; el servidor lo convierte a WebP y lo guarda en `portadas/portadas_playlist/`.
+
+`POST /pc/playlists/:id/share` devuelve un token y URL; `POST /pc/playlists/shared/:token/import` crea o devuelve la copia privada independiente del usuario. `POST /pc/playlists/:id/collaborators` recibe `{ "username": "...", "permission": "view" | "edit" }`; `DELETE /pc/playlists/:id/collaborators/:username` quita un colaborador. Las invitaciones separadas usan `POST /pc/playlists/:id/collaborator-invites`, `GET /pc/playlists/collaborator-invites/:token`, `POST /pc/playlists/collaborator-invites/:token/accept` y `DELETE /pc/playlists/:id/collaborator-invites/:token`. Solo el propietario puede crearlas/revocarlas; aceptarlas requiere JWT PC.
+
+El detalle de playlist del cliente PC usa estas rutas existentes para editar canciones y metadatos, compartir, cambiar la portada, administrar colaboradores y borrar playlists propias; no requiere endpoints adicionales. El instalador registra el protocolo `yfitops://`; `yfitops://playlist/<token>` abre una playlist compartida dentro del cliente. El lanzamiento desde un navegador puede requerir confirmación.
+
+#### Perfil e historial PC
+
+`GET /pc/profile` devuelve el perfil autenticado e incluye `avatarUrl` (ruta de la foto de perfil o `null`); el menú de cuenta de escritorio usa esa URL para mostrar la foto sincronizada y muestra la inicial del usuario si no hay avatar. `POST /pc/profile/avatar`, `DELETE /pc/profile/avatar` y `GET /pc/history` tienen el mismo contrato que sus equivalentes `/api/`. No se añade una ruta nueva: los clientes móviles, PC y TV comparten los datos de perfil, playlists y reproducciones de la misma cuenta.
 
 ---
 
 #### `GET /pc/folderplaylists`
 
-Devuelve playlists automáticas, cada una con `id`, `name`, `folderName`, `songs` (objetos Song), `coverUrl`, `totalDuration` en segundos, `source`, `createdAt` y `updatedAt`.
+Devuelve metadatos de playlists físicas heredadas que todavía pueden guardarse en una cuenta. Su audio ya puede estar consolidado en `playlist/global/`; las referencias se conservan para esa conversión. Sin parámetros conserva la respuesta heredada con canciones incluidas; `?includeSongs=false` devuelve metadatos ligeros con `songCount`. Las apps actuales no muestran estas playlists en Colecciones.
+
+#### `GET /pc/folderplaylists/:id/songs`
+
+Devuelve `{ songs, total, offset, limit, nextOffset, hasMore }`, con hasta 200 canciones en orden original. Admite `offset`, `limit` y búsqueda opcional `search` por título, artista o álbum.
 
 #### `POST /pc/folderplaylists/sync`
 
-```json
-{ "success": true, "count": 12 }
-```
+Deshabilitado para cuentas PC/TV y responde `403`; usa la tarea correspondiente del panel administrativo.
 
 No hay endpoint PC para subir canciones ni para sincronizar la biblioteca principal.
+
+### Playlists inteligentes
+
+`/pc/smart-playlists` tiene el mismo contrato, reglas combinadas con AND, criterios de orden y límites que `/api/smart-playlists`. Las definiciones se separan por usuario; cada consulta de canciones vuelve a calcularse con favoritos, biblioteca e historial de reproducción actual. La última instantánea puede reproducirse offline si el cliente la conserva, pero no se refresca hasta recuperar conexión.
 
 ---
 
 ### Telemetría
+
+#### `POST /pc/performance`
+
+Registra únicamente la duración hasta que comienza la reproducción.
+
+**Body**
+```json
+{ "metricType": "playback_start", "platform": "pc", "durationMs": 1250 }
+```
+
+`platform` admite `pc` o `tv`; `durationMs` debe ser un entero entre 0 y 300000. Responde `202 { "recorded": true }` o `400` si los datos no son válidos. Requiere JWT PC; no se almacena el usuario ni la canción en esta muestra.
 
 #### `POST /pc/heartbeat`
 
@@ -755,7 +1061,11 @@ No hay endpoint PC para subir canciones ni para sincronizar la biblioteca princi
   "isPlaying": true,
   "elapsedMs": 12400,
   "playlistId": "uuid?",
-  "playlistType": "manual"
+  "playlistType": "manual",
+  "deviceId": "stable-client-id",
+  "positionMs": 84500,
+  "durationMs": 210000,
+  "song": { "id": "uuid", "title": "Canción", "artist": "Artista", "url": "/canciones/audio.mp3" }
 }
 ```
 
@@ -771,6 +1081,8 @@ No hay endpoint PC para subir canciones ni para sincronizar la biblioteca princi
 ```
 
 `warning` solo aparece cuando este usuario se está acercando al límite de peticiones (ver [Rate limiting y protección anti-spam](#rate-limiting-y-protección-anti-spam)).
+
+`deviceId`, `positionMs`, `durationMs` y `song` son opcionales para clientes antiguos. Los clientes actuales usan estos campos para compartir el estado de reproducción con Android. `GET /pc/playback?deviceId=<id>` y `POST /pc/playback/control` tienen el mismo contrato que las rutas `/api/playback` y `/api/playback/control`; requieren JWT PC. El estado es temporal en memoria y caduca tras 120 segundos sin heartbeat, sin modificar el esquema SQL.
 
 `elapsedMs` debe ser el delta desde el heartbeat anterior, no el tiempo total de la pista. Se suma solo cuando es un número entre 1 y 7.199.999, y se redondea a segundos; envía `0` durante pausas. Una reproducción nueva se cuenta al cambiar a un `songId` distinto con `isPlaying: true`; reanudar la misma canción no incrementa el total.
 
@@ -802,12 +1114,7 @@ Solo registra `latencyMs` si es un número mayor que `0` y menor que `30000`. Lo
 
 #### `POST /pc/refresh-covers`
 
-Igual que `POST /api/refresh-covers`: actualiza carátulas personalizadas de canciones existentes.
-
-**Respuesta**
-```json
-{ "success": true, "updatedLibrary": 5, "matchedInPlaylists": 12, "updated": 17 }
-```
+Deshabilitado para cuentas PC/TV y responde `403`; solo el panel administrativo puede cambiar portadas del catálogo.
 
 ---
 
@@ -837,7 +1144,9 @@ Devuelve estadísticas personales del usuario autenticado. Tiene la misma estruc
 
 ## API Web `/web/`
 
-Todos los endpoints salvo `POST /web/login` y `POST /web/logout` requieren la cookie `web_token`. La sesión expira a los 3 días. Las operaciones marcadas como administrativas requieren el rol correspondiente.
+Todos los endpoints salvo `POST /web/login`, `POST /web/logout` y `POST /web/password/change` requieren la cookie `web_token`. La sesión expira a los 3 días. Las operaciones marcadas como administrativas requieren el rol correspondiente.
+
+Las rutas de playlists también se publican bajo `/web/` y usan la cookie de sesión web. Se aplican los mismos contratos de copia independiente e invitación colaborativa descritos para `/api/`; las páginas compartidas usan `POST /web/playlists/shared/:token/import` y `POST /web/playlists/collaborator-invites/:token/accept`.
 
 ---
 
@@ -855,7 +1164,11 @@ Todos los endpoints salvo `POST /web/login` y `POST /web/logout` requieren la co
 { "success": true, "username": "admin" }
 ```
 
-Establece la cookie `web_token` (HttpOnly, `SameSite=Lax`, duración 3 días). `400` si faltan credenciales; `401` si no coinciden.
+Si el usuario debe cambiar su contraseña, devuelve `{ "mustChangePassword": true, "username": "admin" }` sin establecer cookie. En un inicio normal establece `web_token` (HttpOnly, `SameSite=Lax`, duración 3 días). `400` si faltan credenciales; `401` si no coinciden.
+
+#### `POST /web/password/change`
+
+No requiere sesión; recibe `username`, `currentPassword`, `newPassword` y `confirmPassword`. Si el cambio obligatorio se completa, establece `web_token` y devuelve `{ "success": true, "username": "admin" }`. La contraseña nueva debe cumplir la política descrita en [`POST /api/password/change`](#post-apipasswordchange).
 
 #### `POST /web/logout`
 
@@ -875,26 +1188,85 @@ No requiere una sesión válida; elimina la cookie si existe.
 
 ---
 
-### Versiones
+### Avisos públicos y tareas administrativas
 
-#### `GET /web/version`
+Las rutas de administración siguientes requieren rol `superadmin`.
 
-Devuelve el objeto completo de versión configurado, por ejemplo `{ "version": "1.0.0", "apkUrl": "...", "pc": { "version": "1.0.0", "exeUrl": "..." } }`.
+#### Avisos
 
-Requiere cualquier sesión web autenticada.
+- `GET /web/admin/notices` lista avisos y los servicios permitidos.
+- `POST /web/admin/notices` publica `{ title, service, severity, status, message }`.
+- `PUT /web/admin/notices/:id` actualiza título, servicio o severidad.
+- `POST /web/admin/notices/:id/updates` agrega una actualización con fecha/hora y cambia el estado; `resolved` conserva el historial.
+- `DELETE /web/admin/notices/:id` elimina el aviso y sus actualizaciones.
 
-#### `PUT /web/version`
+Servicios admitidos: `platform`, `api`, `streaming`, `web`, `mobile`, `desktop`. Estados: `planned`, `investigating`, `identified`, `monitoring`, `resolved`. Severidad: `maintenance`, `degraded`, `outage`. El endpoint público `GET /status/public` solo expone esos nombres/estados y textos publicados; rechaza URLs, IP, credenciales y detalles internos.
 
-**Body**
-```json
-{ "version": "1.0.2" }
+#### Tareas de larga duración
+
+- `POST /web/admin/tasks` inicia `{ "type": "library-sync" | "folder-playlist-sync" | "artwork-refresh" | "missing-cover-fill" }` y devuelve `202` con un ID. `missing-cover-fill` revisa primero la carátula incrustada y los archivos locales, y después busca portada solo para canciones globales con `cover_url` vacío; guarda los resultados y actualiza las referencias de playlists.
+- La tarea `library-sync` incorpora archivos de audio nuevos, quita del catálogo los que ya no están en la carpeta global y actualiza `title`/`artist` de canciones existentes cuando el nombre sigue el formato `artista - título`. El progreso incluye el contador `updated`.
+- `POST /web/admin/tasks/uploads` acepta `multipart/form-data` con 1–20 archivos de audio en `audio`; el procesamiento posterior queda registrado como `batch-upload`.
+- `POST /web/admin/tasks/mp3-renames` acepta `multipart/form-data` con un CSV UTF-8 de hasta 2 MB en el campo `csv`. La primera fila debe ser `nombreantiguo;nombrenuevo;generoantiguo;generonuevo;eliminar` o `generoantiguo;generonuevo`; no se admiten otros encabezados. Para cambiar solo el género, indica `nombreantiguo` y `generonuevo`, deja vacío `nombrenuevo` y, opcionalmente, indica `generoantiguo` como valor esperado. Para renombrar, completa `nombrenuevo`; para eliminar, rellena solo `eliminar`. El formato de dos columnas unifica un alias globalmente: cada nombre antiguo se reemplaza en todas las canciones globales y sus referencias de playlists. El género nuevo debe ser una sola categoría.
+- `POST /web/admin/tasks/playlist-user-link/preview` acepta un CSV UTF-8 de hasta 2 MB en el campo multipart `csv`; las columnas deben ser canción y artista (por ejemplo, `canciones;artistas`). Compara ambos campos contra la biblioteca global ignorando mayúsculas, tildes y espacios repetidos. Devuelve `total`, `matched`, `canLink`, `matchedSongIds` y `unresolved`; no escoge automáticamente coincidencias ambiguas. `canLink` es verdadero cuando hay al menos una coincidencia única: filas ausentes o ambiguas se omiten, no bloquean la creación. Límite: 10.000 filas.
+- `POST /web/admin/tasks/playlist-user-link` acepta el mismo CSV más los campos multipart `userId` y `name`. Crea una playlist virtual privada con las canciones que tienen coincidencia única y siguen presentes en global. Devuelve `{ "id", "name", "songCount", "omittedCount" }`; responde `409` si no se identificó ninguna canción o cambió el catálogo desde la vista previa.
+- `GET /web/admin/tasks` lista como máximo 100 tareas recientes.
+- `GET /web/admin/tasks/:id` consulta una tarea individual.
+- `POST /web/admin/tasks/:id/control` acepta `{ "action": "pause" | "resume" | "stop" }` para controlar tareas `mp3-rename-import` y `missing-cover-fill`. La búsqueda de portadas se pausa automáticamente al recibir HTTP 429/403; el estado incluye proveedor y espera estimada, y **Reanudar** vuelve a intentar la canción pendiente. Detener conserva los cambios ya aplicados.
+
+Cada registro incluye `state` (`queued`, `running`, `pausing`, `paused`, `cancelling`, `completed`, `cancelled` o `failed`), `progress.current`, `progress.total`, `details` y marcas de tiempo. Los controles de pausa y reanudación son cooperativos y se ofrecen para las tareas de corrección MP3 y completar portadas faltantes; el control en memoria no sobrevive al reinicio del servidor, que marca las tareas activas como interrumpidas. Para el CSV, se procesan primero los renombrados y después las eliminaciones. Si un nombre de borrado coincide con el origen o destino de cualquier fila de renombrado, se conserva y el conflicto aparece en `details.errors`. Las demás eliminaciones retiran el archivo físico, el registro de `songs`, las referencias de playlists, favoritos y canciones del usuario. Una eliminación repetida se considera completada solo si no existe ni el archivo ni su fila en `songs`; si solo falta uno de los dos, se informa el error sin borrar el otro. Una portada solo se elimina si la comprobación confirma que ya no está en uso. Si el origen de un renombrado ya no figura en `songs`, pero el destino sí existe tanto en la base de datos como en disco, la operación se reconcilia actualizando sus metadatos sin volver a renombrar el archivo. Los renombrados conservan el ID de la canción y actualizan `filename` y `url`; si el nuevo nombre sigue el formato `artista - título`, también actualizan `title` y `artist` y esos campos en las referencias de playlists. El panel diferencia renombrados nuevos de los ya reconciliados y eliminaciones nuevas de las que ya estaban hechas. Cualquier otro caso no coincidente queda en `details.errors`; las demás filas continúan. El panel muestra progreso, operaciones restantes, tiempo estimado y controles de pausa, reanudación y detención, además de una lista de errores. El panel consulta solo el registro de tarea; no descarga la biblioteca para mostrar el progreso. Los endpoints síncronos existentes no cambian.
+
+Ejemplo de filas (el género antiguo puede omitirse):
+
+```csv
+nombreantiguo;nombrenuevo;generoantiguo;generonuevo;eliminar
+cancion.mp3;;;Rock;
+cancion-antigua.mp3;cancion-nueva.mp3;Pop;Rock;
+;;;;duplicado.mp3
 ```
 
-Actualiza la versión general configurada.
+La ruta responde `400` si el CSV falta, excede el límite, no usa exactamente uno de esos encabezados o contiene nombres/filas no válidos; admite hasta 10.000 operaciones. Una fila sin cambios se ignora. Las actualizaciones de género se guardan en la canción global y sus referencias de playlist sin renombrar el archivo ni escribir etiquetas ID3.
 
-Requiere cualquier sesión web autenticada; la ruta no exige rol `superadmin`.
+Ejemplo para unificar alias en toda la biblioteca:
 
-Devuelve el objeto de versión actualizado. Si no se envía `version`, el archivo no cambia.
+```csv
+generoantiguo;generonuevo
+Alfro-beat;Afrobeat
+Alfobreat;Afrobeat
+```
+
+El formato global actualiza las etiquetas en las canciones y sus referencias de playlist; no altera títulos, archivos ni etiquetas ID3.
+
+---
+
+### Versiones
+
+#### `GET /web/updates` y `PUT /web/updates`
+
+`GET` requiere sesión web autenticada y devuelve el documento completo que se guarda en `data/updates.json`; los usuarios lo usan para descargar las aplicaciones. `PUT` requiere rol `superadmin`:
+
+```json
+{
+  "version": "1.5.0",
+  "versionCode": 12,
+  "packageName": "com.musicapp",
+  "apkUrl": "https://servidor.example/app.apk",
+  "apkSha256": "64 caracteres hexadecimales",
+  "notes": "Notas Android",
+  "pc": {
+    "version": "1.4.0",
+    "exeUrl": "https://servidor.example/app.exe",
+    "exeSha256": "64 caracteres hexadecimales",
+    "notes": "Notas PC"
+  }
+}
+```
+
+`PUT` requiere rol `superadmin` y el mismo objeto completo. Las versiones deben tener formato `x.y.z`; `versionCode` debe ser entero positivo; el paquete Android debe ser `com.musicapp`; los enlaces deben usar HTTPS; los hashes pueden ser vacíos o SHA-256 hexadecimal de 64 caracteres; las notas son texto de hasta 10000 caracteres. Responde `400` si los metadatos son inválidos y devuelve el documento actualizado si se guarda correctamente. TV queda fuera de este sistema.
+
+#### `GET /web/version` y `PUT /web/version` (compatibilidad)
+
+Son rutas heredadas. `GET` devuelve el mismo documento unificado; `PUT` solo modifica la versión Android indicada por `version`. Para administrar todos los metadatos usa `/web/updates`. `GET` requiere sesión web; `PUT` requiere rol `superadmin`.
 
 ---
 
@@ -902,7 +1274,7 @@ Devuelve el objeto de versión actualizado. Si no se envía `version`, el archiv
 
 #### `GET /web/users`
 
-Devuelve `[{ "id": "...", "username": "..." }]`. Requiere sesión web, pero no rol `superadmin`.
+Devuelve `[{ "id": "...", "username": "..." }]`. Requiere rol `superadmin`.
 
 #### `POST /web/users`
 
@@ -910,10 +1282,14 @@ Devuelve `[{ "id": "...", "username": "..." }]`. Requiere sesión web, pero no r
 
 **Body**
 ```json
-{ "username": "string", "password": "string" }
+{ "username": "string" }
 ```
 
-`400` si falta algún campo; `409` si el nombre ya existe; `403` sin rol administrativo. **Respuesta `200`:** `{ "id": "uuid", "username": "..." }`.
+El servidor genera una contraseña temporal aleatoria y la incluye una sola vez en la respuesta `201`: `{ "id": "uuid", "username": "...", "temporaryPassword": "..." }`. La cuenta debe cambiarla antes de usar las apps. `400` si el nombre no es válido; `409` si ya existe; `403` sin rol administrativo.
+
+#### `POST /web/users/:id/reset-password`
+
+Requiere rol `superadmin`; no acepta body. Genera una nueva contraseña temporal, exige el cambio al siguiente inicio de sesión e incrementa la versión de credenciales para revocar las sesiones anteriores. Responde `{ "username": "...", "temporaryPassword": "..." }`; la contraseña se muestra solo en esta respuesta. `404` si no existe el usuario.
 
 #### `DELETE /web/users/:id`
 
@@ -925,9 +1301,35 @@ Devuelve `{ "success": true }`, `404` si no existe el usuario o `403` sin rol ad
 
 ### Estadísticas web
 
+#### `GET /web/admin/performance?days=7|30`
+
+Requiere rol `superadmin`. Devuelve muestras agregadas por fecha, tipo y plataforma, sin usuario, IP o canción:
+
+```json
+{
+  "days": 7,
+  "retentionDays": 30,
+  "metrics": [
+    {
+      "date": "2026-11-21",
+      "metricType": "playback_start",
+      "platform": "android",
+      "sampleCount": 12,
+      "averageMs": 850,
+      "minMs": 300,
+      "maxMs": 2400,
+      "successRate": 100,
+      "bytes": 0
+    }
+  ]
+}
+```
+
+Los tipos son `upload`, `download` y `playback_start`. Las subidas se miden al completar la solicitud de carga del panel; las descargas miden la respuesta de audio del servidor; Android, PC y TV informan el tiempo hasta empezar la reproducción. Las muestras con más de 30 días se eliminan al arrancar el servidor y cada hora. `days` solo admite 7 o 30; el valor predeterminado es 30.
+
 #### `GET /web/stats/me`
 
-Estadísticas personales del usuario de la cookie web: mismos campos que `GET /api/stats/me` (escucha total y diaria, racha, canción y playlist más escuchadas). Requiere sesión web autenticada.
+Estadísticas personales del usuario de la cookie web: mismos campos que `GET /api/stats/me` (escucha total y diaria, racha, canción, playlist virtual, artista y género más escuchados). Requiere sesión web autenticada.
 
 #### `GET /web/users/:id/stats`
 
@@ -942,6 +1344,8 @@ Devuelve estadísticas y progreso de logros de un usuario. Requiere sesión web 
   "currentStreak": 5,
   "mostPlayedSong": null,
   "mostPlayedPlaylist": null,
+  "mostPlayedArtist": null,
+  "mostPlayedGenre": null,
   "achievementsUnlocked": 18,
   "achievementsTotal": 100
 }
@@ -951,11 +1355,31 @@ Devuelve estadísticas y progreso de logros de un usuario. Requiere sesión web 
 
 ### Gestión administrativa de playlists
 
-Todas las rutas de esta sección requieren rol `superadmin`. `:type` solo admite `manual` o `folder`.
+Todas las rutas de esta sección requieren rol `superadmin`. `:type` admite `global`, `manual` o `folder`, salvo las rutas de nombre y portada de playlist, que solo aceptan `manual` o `folder`.
 
 #### `GET /web/admin/playlists`
 
-Devuelve playlists manuales y de carpeta. Cada elemento incluye `type` (`manual` o `folder`), `id`, `name`, `coverUrl` y `songs`; las playlists manuales incluyen también `coverColor` y `userId`, y las de carpeta `folderName` y `source`.
+Devuelve primero una entrada virtual `global` llamada `Biblioteca global`, seguida de playlists manuales y playlists físicas heredadas que aún pueden vincularse a una cuenta. Cada entrada incluye `type`, `id`, `name`, `coverUrl` y `songs`; la biblioteca global contiene las canciones indexadas y no corresponde a una carpeta-playlist. Las playlists manuales incluyen `coverColor`, `userId` y `visibility`; las heredadas incluyen `folderName`, `source` y, si ya se vincularon pero falta retirar su carpeta, `importedPlaylistId` e `importedUserId`. La carga no espera la indexación inicial, que continúa en segundo plano.
+
+#### `GET /web/admin/playlists/:type/:playlistId/mp3-filenames.csv`
+
+Descarga un CSV adjunto con columnas `artista;nombre_mp3;generos`, solo para archivos `.mp3`. `generos` puede estar vacío o contener varias etiquetas separadas por comas. Para una playlist manual o de carpeta se conserva el orden almacenado; la biblioteca global usa el orden por título e ID que muestra el panel. Requiere `superadmin`; responde `400` ante un tipo inválido y `404` si no existe la playlist.
+
+#### `GET /web/admin/playlists/scan-status`
+
+Devuelve `{ "status": "idle|running|complete|error", "totalSongs": number|null }` para la migración/indexación inicial. El panel consulta este estado y actualiza la biblioteca global cuando termina.
+
+#### `POST /web/admin/playlists/folder/:id/link`
+
+Vincula una playlist física heredada con una cuenta y la convierte en playlist manual:
+
+```json
+{ "userId": "UUID del usuario", "visibility": "private" }
+```
+
+`visibility` admite `private` o `public`. El servidor verifica por SHA-256 que cada archivo de audio de la carpeta antigua tenga una copia idéntica en la biblioteca global, convierte la portada local a WebP y la guarda en `portadas/portadas_playlist/`. Tras crear la playlist y guardar su visibilidad, elimina la carpeta física antigua y sincroniza el índice. La playlist resultante mantiene el nombre y el orden de las canciones y aparece en la cuenta del usuario.
+
+Responde `201` con `{ playlist, cleanupPending: false, created: true }`. Si no existe copia idéntica de alguna canción, responde `409` y conserva la carpeta. Si la playlist ya se creó pero no se pudo retirar la carpeta, responde con `cleanupPending: true`; vuelve a llamar la misma ruta sin cuerpo para reintentar la limpieza. También devuelve `404` si falta la playlist o el usuario, `400` ante visibilidad inválida y `413` si la portada supera 10 MiB.
 
 #### `PUT /web/admin/playlists/:type/:id`
 
@@ -964,32 +1388,34 @@ Devuelve playlists manuales y de carpeta. Cada elemento incluye `type` (`manual`
 { "name": "Nuevo nombre" }
 ```
 
-Renombra una playlist manual. Para `folder`, renombra la colección y actualiza sus URLs asociadas. Devuelve la playlist actualizada.
+Renombra una playlist manual. Para `folder`, renombra la colección y actualiza sus URLs asociadas. `global` no admite renombrado. Devuelve la playlist actualizada.
 
 #### `POST /web/admin/playlists/:type/:id/songs`
 
-**Body** — `multipart/form-data`, campo `audio`. Añade una canción a una playlist. Acepta `.mp3`, `.m4a`, `.wav`, `.flac` y `.ogg`. Responde `201` con el objeto canción; `400` si falta el archivo, `403` sin permisos y `404` si no existe la playlist. Los errores por extensión no admitida dependen del servidor.
+**Body** — `multipart/form-data`, campo `audio`. Con `:type=global`, incorpora la canción al catálogo compartido; con `manual`, la añade a esa playlist. No permite subir a `folder`: las colecciones antiguas se vinculan a una cuenta y su audio ya pertenece al catálogo global. Acepta `.mp3`, `.m4a`, `.wav`, `.flac` y `.ogg`. Responde `201` con el objeto canción; `400` si falta el archivo o el tipo es `folder`, `403` sin permisos y `404` si no existe la playlist.
 
 #### `POST /web/admin/playlists/:type/:id/cover`
 
-**Body** — `multipart/form-data`, campo `cover` (PNG, JPG, JPEG o WEBP; máximo 8 MiB). El servidor la convierte a WebP (máximo 1200 px por lado), actualiza la portada de la playlist y devuelve la playlist. Requiere `ffmpeg`; si la conversión falla, responde `500`.
+**Body** — `multipart/form-data`, campo `cover` (PNG, JPG, JPEG o WEBP; máximo 8 MiB). El servidor la convierte a WebP (máximo 1200 px por lado) y actualiza la portada de la playlist. No se aplica a `global`. Requiere `ffmpeg`; si la conversión falla, responde `500`.
 
 #### `PUT /web/admin/playlists/:type/:playlistId/songs/:songId`
 
 **Body**
 ```json
-{ "title": "Nuevo título" }
+{ "title": "Nuevo título", "artist": "Artista", "album": "Álbum", "genre": "Pop" }
 ```
 
-Actualiza el título en el objeto playlist y, para `manual`, también en la tabla `songs`.
+Acepta uno o varios campos entre `title`, `artist`, `genre` y `album`; `genre` admite hasta 255 caracteres y el título no puede quedar vacío. `global` edita la canción compartida y sus referencias; también puede apuntarse a una canción de una playlist manual o de carpeta. Cambiar solo el género no renombra el archivo ni modifica sus etiquetas ID3. Si se edita título, artista o álbum de un MP3, escribe las etiquetas ID3 con `ffmpeg` y deriva el nombre físico de `artista - título.mp3` (o `título.mp3` sin artista), sanitizando caracteres no válidos. Si el destino ya existe, agrega un sufijo numérico y no sobrescribe el archivo. Actualiza `filename` y `url` en el catálogo, las playlists y sus referencias JSON sin recodificar el audio. Si falla la escritura o la transacción MySQL, intenta restaurar el nombre y las etiquetas originales. Los demás formatos solo actualizan metadatos y referencias, sin renombrar el audio. Requiere `superadmin`; responde `400` ante metadatos inválidos, `404` si no existe la canción y `500` si no se pueden guardar los cambios.
+
+Responde `200` con la canción actualizada, incluidos el nuevo `filename` y `url` cuando se renombra el MP3.
 
 #### `POST /web/admin/playlists/:type/:playlistId/songs/:songId/cover`
 
-**Body** — `multipart/form-data`, campo `cover` (PNG, JPG, JPEG o WEBP; máximo 8 MiB). El servidor convierte la imagen a WebP (máximo 1200 px por lado) y sustituye la portada asociada a esa canción. Requiere `ffmpeg`; si la conversión falla, responde `500`.
+**Body** — `multipart/form-data`, campo `cover` (PNG, JPG, JPEG o WEBP; máximo 8 MiB). El servidor convierte la imagen a WebP (máximo 1200 px por lado) y sustituye la portada asociada a esa canción en el catálogo; si la canción se comparte con otras playlists, estas usan la misma portada. Requiere `ffmpeg`; si la conversión falla, responde `500`.
 
 #### `DELETE /web/admin/playlists/:type/:playlistId/songs/:songId`
 
-Quita la canción de la playlist y borra el archivo de audio/portada. En playlists `manual`, también elimina la fila de `songs`.
+Para `global`, elimina la canción del catálogo, el archivo de audio, sus referencias en playlists y los favoritos/asociaciones de usuario. Para `manual` o `folder`, la quita únicamente de esa playlist; la canción compartida no se elimina del catálogo.
 
 ---
 
@@ -1235,7 +1661,7 @@ Devuelve las canciones de la biblioteca principal. No incluye canciones que solo
 
 | Parámetro | Tipo | Comportamiento |
 |---|---|---|
-| `search` | string | Búsqueda parcial, sin distinguir mayúsculas, en `title` y `artist` |
+| `search` | string | Búsqueda parcial, sin distinguir mayúsculas, en `title`, `artist` y `genre` |
 
 **Respuesta `200`** — Array de [`Song`](#canción-de-biblioteca-song).
 
@@ -1294,6 +1720,15 @@ Devuelve las canciones de la playlist de carpeta cuyo nombre coincida con `:name
 
 ```bash
 curl -i "$BASE_URL/bot/playlists/Verano%202026/songs" \
+  -H "X-Bot-Key: $BOT_KEY"
+```
+
+### `GET /bot/playlists/shared/:token`
+
+Devuelve la playlist manual asociada a un enlace compartido. Requiere `X-Bot-Key` y un token válido. El campo `songs` contiene IDs de la biblioteca global; el bot puede resolverlos con `GET /bot/songs` y reproducir los `url` de audio resultantes.
+
+```bash
+curl -i "$BASE_URL/bot/playlists/shared/<token-del-enlace>" \
   -H "X-Bot-Key: $BOT_KEY"
 ```
 
@@ -1391,7 +1826,6 @@ Todos los requests, incluidos archivos estáticos, pasan primero por un limitado
 |---|---|---|
 | `/api/*` y `/pc/*` | 60 s | 180 por usuario (ID decodificado del JWT, sin verificarlo para este fin) o IP si no hay token |
 | `/api/heartbeat`, `/api/latency`, `/pc/heartbeat`, `/pc/latency` (adicional) | 10 s | 60 por usuario/IP; también se aplica el máximo general de 180 por 60 s |
-| `/api/upload` (adicional) | 60 s | 20 por usuario/IP; también se aplican los límites `/api` y global |
 | `/web/*` | 60 s | 240 por usuario del JWT web o IP si no hay cookie válida decodificable |
 | `/bot/*` | 60 s | 240 por valor de `X-Bot-Key` o IP si falta |
 | `/api/login`, `/pc/login`, `/web/login` (adicional) | 15 min | 15 por IP; también se aplican los límites del prefijo y global |

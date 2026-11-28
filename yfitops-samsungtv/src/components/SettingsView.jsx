@@ -1,7 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import useSettingsStore, { THEMES } from '../store/SettingsStore';
 import { useT } from '../i18n';
 import LogsModal from './LogsModal';
+import useMusicStore from '../store/MusicStore';
+import { PUBLIC_WEB_URL, SERVER_URL, pcDeleteProfileAvatar, pcUploadProfileAvatar } from '../api';
 
 // ── Sección genérica reutilizable ───────────────────────────
 const Section = React.forwardRef(function Section({ title, subtitle, children }, ref) {
@@ -22,15 +24,57 @@ export default function SettingsView({ appVersion }) {
     profilePicture, uploadProfilePicture, removeProfilePicture,
     isOnline,
   } = useSettingsStore();
+  const token = useMusicStore(state => state.token);
+  const profile = useMusicStore(state => state.profile);
   const t = useT();
 
   const fileRef = useRef();
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
   const [logsOpen, setLogsOpen] = useState(false);
+  const [profilePrivacy, setProfilePrivacy] = useState({ bio: '', isPublic: false, shareStats: false });
+  const [privacyError, setPrivacyError] = useState('');
+  const [privacyBusy, setPrivacyBusy] = useState(false);
 
   const sectionRefs = useRef({});
   const scrollTo = (id) => sectionRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  useEffect(() => {
+    if (!token) return undefined;
+    let cancelled = false;
+    fetch(`${SERVER_URL}/pc/profile`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(async response => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || t('settings.privacy.loadError'));
+        if (!cancelled) setProfilePrivacy({
+          bio: data.bio || '',
+          isPublic: Boolean(data.isPublic),
+          shareStats: Boolean(data.shareStats),
+        });
+      })
+      .catch(loadError => { if (!cancelled) setPrivacyError(loadError.message); });
+    return () => { cancelled = true; };
+  }, [token, t]);
+
+  const saveProfilePrivacy = async () => {
+    setPrivacyBusy(true);
+    setPrivacyError('');
+    try {
+      const response = await fetch(`${SERVER_URL}/pc/profile`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(profilePrivacy),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || t('settings.privacy.saveError'));
+      setProfilePrivacy(current => ({ ...current, ...data }));
+      useMusicStore.setState(state => ({ profile: { ...(state.profile || {}), ...data } }));
+    } catch (saveError) {
+      setPrivacyError(saveError.message || t('settings.privacy.saveError'));
+    } finally {
+      setPrivacyBusy(false);
+    }
+  };
 
   const handlePicChange = async (e) => {
     const file = e.target.files?.[0];
@@ -43,6 +87,10 @@ export default function SettingsView({ appVersion }) {
     setUploading(true);
     try {
       await uploadProfilePicture(file);
+      const saved = await pcUploadProfileAvatar(token, file);
+      useMusicStore.setState(state => ({
+        profile: { ...(state.profile || {}), avatarUrl: saved.avatarUrl },
+      }));
     } catch (err) {
       setError(err.message || t('settings.profile.errorGeneric'));
     } finally {
@@ -50,9 +98,18 @@ export default function SettingsView({ appVersion }) {
       e.target.value = '';
     }
   };
+  const handlePicRemove = async () => {
+    await removeProfilePicture();
+    await pcDeleteProfileAvatar(token);
+    useMusicStore.setState(state => ({
+      profile: { ...(state.profile || {}), avatarUrl: null },
+    }));
+  };
+  const avatarUrl = profile?.avatarUrl ? `${SERVER_URL}${profile.avatarUrl}` : profilePicture;
 
   const INDEX = [
     { id: 'profile', icon: '👤', label: t('settings.index.profile') },
+    { id: 'privacy', icon: '🔒', label: t('settings.index.privacy') },
     { id: 'appearance', icon: '🎨', label: t('settings.index.appearance') },
     { id: 'logs', icon: '🐞', label: t('settings.index.logs') },
     { id: 'credits', icon: '✨', label: t('settings.index.credits') },
@@ -90,8 +147,8 @@ export default function SettingsView({ appVersion }) {
           >
             <div style={styles.profileRow}>
               <div style={styles.avatarWrap}>
-                {profilePicture
-                  ? <img src={profilePicture} style={styles.avatarImg} alt="" />
+                {avatarUrl
+                  ? <img src={avatarUrl} style={styles.avatarImg} alt="" />
                   : <div style={styles.avatarEmpty}>👤</div>
                 }
               </div>
@@ -100,7 +157,7 @@ export default function SettingsView({ appVersion }) {
                   {uploading ? t('settings.profile.uploading') : (profilePicture ? t('settings.profile.change') : t('settings.profile.upload'))}
                 </button>
                 {profilePicture && (
-                  <button style={styles.secondaryBtn} onClick={removeProfilePicture}>
+                  <button style={styles.secondaryBtn} onClick={handlePicRemove}>
                     {t('settings.profile.remove')}
                   </button>
                 )}
@@ -114,6 +171,49 @@ export default function SettingsView({ appVersion }) {
               </div>
             </div>
             {error && <p style={styles.errorText}>{error}</p>}
+          </Section>
+
+          <Section
+            ref={el => (sectionRefs.current.privacy = el)}
+            title={t('settings.privacy.title')}
+            subtitle={t('settings.privacy.subtitle')}
+          >
+            <textarea
+              style={styles.privacyBio}
+              value={profilePrivacy.bio}
+              onChange={event => setProfilePrivacy(current => ({ ...current, bio: event.target.value }))}
+              placeholder={t('settings.privacy.bio')}
+              maxLength={500}
+              rows={4}
+            />
+            <label style={styles.privacyToggle}>
+              <input
+                type="checkbox"
+                checked={profilePrivacy.isPublic}
+                onChange={event => setProfilePrivacy(current => ({
+                  ...current,
+                  isPublic: event.target.checked,
+                  shareStats: event.target.checked ? current.shareStats : false,
+                }))}
+              />
+              {profilePrivacy.isPublic ? t('settings.privacy.public') : t('settings.privacy.private')}
+            </label>
+            <label style={{ ...styles.privacyToggle, opacity: profilePrivacy.isPublic ? 1 : 0.5 }}>
+              <input
+                type="checkbox"
+                checked={profilePrivacy.shareStats}
+                disabled={!profilePrivacy.isPublic}
+                onChange={event => setProfilePrivacy(current => ({ ...current, shareStats: event.target.checked }))}
+              />
+              {t('settings.privacy.shareStats')}
+            </label>
+            {profilePrivacy.isPublic && profile?.username && (
+              <p style={styles.privacyLink}>{`${PUBLIC_WEB_URL}/profile/${encodeURIComponent(profile.username)}`}</p>
+            )}
+            {privacyError && <p role="alert" style={styles.errorText}>{privacyError}</p>}
+            <button style={styles.primaryBtn} onClick={saveProfilePrivacy} disabled={privacyBusy}>
+              {privacyBusy ? t('settings.privacy.saving') : t('settings.privacy.save')}
+            </button>
           </Section>
 
           {/* Apariencia */}
@@ -193,7 +293,7 @@ export default function SettingsView({ appVersion }) {
 
           {/* Versión */}
           <Section ref={el => (sectionRefs.current.version = el)} title={t('settings.version.title')}>
-            <span style={styles.versionTag}>YFitops TV v{appVersion || '1.2.0'}</span>
+            <span style={styles.versionTag}>YFitops TV v{appVersion || '1.3.0'}</span>
           </Section>
         </div>
       </div>
@@ -241,6 +341,9 @@ const styles = {
   avatarEmpty: { width: '100%', height: '100%', background: 'var(--bg3)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 38, color: 'var(--text-faint)' },
   profileActions: { display: 'flex', gap: 14, flexWrap: 'wrap' },
   errorText: { color: '#ff5555', fontSize: 16, margin: 0 },
+  privacyBio: { width: '100%', resize: 'vertical', boxSizing: 'border-box', minHeight: 120, padding: 16, color: 'var(--text)', background: 'var(--bg3)', border: '1px solid var(--border-strong)', borderRadius: 12, font: 'inherit', fontSize: 18 },
+  privacyToggle: { display: 'flex', alignItems: 'center', gap: 14, color: 'var(--text)', fontSize: 18 },
+  privacyLink: { color: '#1ed760', fontSize: 16, overflowWrap: 'anywhere', margin: 0 },
 
   primaryBtn: {
     background: '#1ed760', border: 'none', borderRadius: 12,

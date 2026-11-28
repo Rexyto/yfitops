@@ -1,12 +1,13 @@
 import multer from 'multer';
 import path from 'path';
+import crypto from 'crypto';
 import { CANCIONES_DIR, AUDIO_EXTS } from './config.js';
 
 const audioStorage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, CANCIONES_DIR),
   filename: (req, file, cb) => {
     const decodedName = decodeURIComponent(file.originalname);
-    cb(null, `${Date.now()}-${decodedName}`);
+    cb(null, `${crypto.randomUUID()}-${Date.now()}-${decodedName}`);
   }
 });
 
@@ -14,7 +15,10 @@ export const upload = multer({
   storage: audioStorage,
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    AUDIO_EXTS.includes(ext) ? cb(null, true) : cb(new Error('Solo audio'));
+    if (AUDIO_EXTS.includes(ext)) return cb(null, true);
+    const error = new Error('Solo audio');
+    error.status = 400;
+    return cb(error);
   }
 });
 
@@ -36,5 +40,16 @@ export const uploadMemoryImage = multer({
     ['.png', '.jpg', '.jpeg', '.webp'].includes(ext)
       ? cb(null, true)
       : cb(new Error('Solo imágenes'));
+  },
+});
+
+export const uploadMemoryCsv = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => {
+    if (path.extname(file.originalname).toLowerCase() === '.csv') return cb(null, true);
+    const error = new Error('El archivo debe ser un CSV.');
+    error.status = 400;
+    return cb(error);
   },
 });

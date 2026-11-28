@@ -2,7 +2,8 @@
   "expo": {
     "name": "YFitops",
     "slug": "yfitops",
-    "version": "1.4.0",
+    "version": "1.5.0",
+    "scheme": "yfitops",
     "newArchEnabled": false,
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -31,7 +32,46 @@
         "backgroundColor": "#ffffff"
       },
       "package": "com.musicapp",
-      "versionCode": 2,
+      "versionCode": 15,
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "yfitops.duckdns.org",
+              "pathPrefix": "/share/playlist/"
+            },
+            {
+              "scheme": "https",
+              "host": "yfitops.duckdns.org",
+              "pathPrefix": "/share/collaborator/"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        },
+        {
+          "action": "VIEW",
+          "data": [
+            {
+              "scheme": "yfitops",
+              "host": "playlist"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        },
+        {
+          "action": "VIEW",
+          "data": [
+            {
+              "scheme": "yfitops",
+              "host": "collaborator"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ],
       "permissions": [
         "RECEIVE_BOOT_COMPLETED",
         "VIBRATE",
@@ -39,7 +79,8 @@
         "FOREGROUND_SERVICE",
         "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
         "android.permission.MODIFY_AUDIO_SETTINGS",
-        "android.permission.WAKE_LOCK"
+        "android.permission.WAKE_LOCK",
+        "REQUEST_INSTALL_PACKAGES"
       ]
     },
     "web": {
@@ -47,6 +88,7 @@
     },
     "plugins": [
       "expo-splash-screen",
+      "./plugins/withYfitopsUpdater",
       [
         "expo-notifications",
         {

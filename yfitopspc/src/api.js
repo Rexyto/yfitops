@@ -1,4 +1,5 @@
 const SERVER_URL = 'https://yfitops.duckdns.org';
+export const PUBLIC_WEB_URL = 'https://yfitops.duckdns.org';
 
 export { SERVER_URL };
 
@@ -29,6 +30,26 @@ export async function pcLogin(username, password) {
   };
 }
 
+export async function pcChangeTemporaryPassword(username, currentPassword, newPassword, confirmPassword) {
+  const response = await fetch(`${SERVER_URL}/pc/password/change`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, currentPassword, newPassword, confirmPassword }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No se pudo cambiar la contraseña');
+  return data;
+}
+
+export async function pcReportPlaybackStart(token, durationMs, platform = 'pc') {
+  const response = await fetch(`${SERVER_URL}/pc/performance`, {
+    method: 'POST',
+    headers: headers(token),
+    body: JSON.stringify({ metricType: 'playback_start', durationMs, platform }),
+  });
+  if (!response.ok) throw new Error('No se pudo registrar la medición de reproducción');
+}
+
 export async function pcVerify(token) {
   const r = await fetch(`${SERVER_URL}/pc/verify`, { headers: headers(token) });
   const data = await r.json();
@@ -41,7 +62,7 @@ export async function pcVerify(token) {
 export async function pcVersion(token) {
   const r = await fetch(`${SERVER_URL}/pc/version`, { headers: headers(token) });
   if (!r.ok) return null;
-  return r.json(); // { version, exeUrl }
+  return r.json(); // { version, exeUrl, exeSha256 }
 }
 
 export async function pcChangelog(token) {
@@ -65,6 +86,20 @@ export async function pcFetchSongs(token, search = '') {
   const data = await r.json();
   console.log('✅ Canciones cargadas:', data.length);
   return data; // Song[]
+}
+
+export async function pcFetchRadioSong(token, excludeSongId = null) {
+  const params = new URLSearchParams();
+  if (excludeSongId !== null && excludeSongId !== undefined) {
+    params.set('excludeId', String(excludeSongId));
+  }
+  const query = params.toString();
+  const response = await fetch(`${SERVER_URL}/pc/radio/next${query ? `?${query}` : ''}`, {
+    headers: headers(token),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No se pudo obtener la siguiente canción de Radio');
+  return data;
 }
 
 export async function pcFetchMySongs(token) {
@@ -109,9 +144,42 @@ export async function pcFetchPlaylists(token) {
   return data;
 }
 
+export async function pcFetchRecentHistory(token) {
+  const r = await fetch(`${SERVER_URL}/pc/history`, { headers: headers(token) });
+  if (!r.ok) throw new Error('Error cargando el historial');
+  return r.json();
+}
+
+export async function pcFetchProfile(token) {
+  const r = await fetch(`${SERVER_URL}/pc/profile`, { headers: headers(token) });
+  if (!r.ok) throw new Error('Error cargando el perfil');
+  return r.json();
+}
+
+export async function pcUploadProfileAvatar(token, file) {
+  const form = new FormData();
+  form.append('avatar', file);
+  const r = await fetch(`${SERVER_URL}/pc/profile/avatar`, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: form,
+  });
+  if (!r.ok) throw new Error('Error subiendo la foto de perfil');
+  return r.json();
+}
+
+export async function pcDeleteProfileAvatar(token) {
+  const r = await fetch(`${SERVER_URL}/pc/profile/avatar`, {
+    method: 'DELETE',
+    headers: headers(token),
+  });
+  if (!r.ok) throw new Error('Error eliminando la foto de perfil');
+}
+
 export async function pcFetchFolderPlaylists(token) {
-  console.log('📂 Fetching folderPlaylists from:', `${SERVER_URL}/pc/folderplaylists`);
-  const r = await fetch(`${SERVER_URL}/pc/folderplaylists`, { headers: headers(token) });
+  const url = `${SERVER_URL}/pc/folderplaylists?includeSongs=false`;
+  console.log('📂 Fetching folderPlaylists from:', url);
+  const r = await fetch(url, { headers: headers(token) });
   if (!r.ok) {
     console.error('❌ Error cargando folderPlaylists:', r.status, r.statusText);
     return [];
@@ -121,13 +189,38 @@ export async function pcFetchFolderPlaylists(token) {
   return data;
 }
 
-export async function pcCreatePlaylist(token, name, songs = [], coverColor = '#1DB954') {
+export async function pcFetchFolderPlaylistSongs(token, playlistId, { offset = 0, limit = 100, search = '' } = {}) {
+  const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (search.trim()) params.set('search', search.trim());
+  const url = `${SERVER_URL}/pc/folderplaylists/${encodeURIComponent(playlistId)}/songs?${params}`;
+  const r = await fetch(url, { headers: headers(token) });
+  if (!r.ok) throw new Error('Error cargando canciones de la colección');
+  return r.json(); // { songs, total, offset, limit, nextOffset, hasMore }
+}
+
+export async function pcFetchAllFolderPlaylistSongs(token, playlistId, { search = '' } = {}) {
+  const songs = [];
+  let offset = 0;
+  let hasMore = true;
+  while (hasMore) {
+    const page = await pcFetchFolderPlaylistSongs(token, playlistId, { offset, limit: 100, search });
+    songs.push(...(page.songs || []));
+    const nextOffset = Number.isFinite(page.nextOffset) ? page.nextOffset : offset + (page.songs || []).length;
+    hasMore = Boolean(page.hasMore) && nextOffset > offset;
+    offset = nextOffset;
+  }
+  return songs;
+}
+
+export async function pcCreatePlaylist(token, name, songs = [], coverColor = '#1DB954', visibility = 'private') {
   const r = await fetch(`${SERVER_URL}/pc/playlists`, {
     method: 'POST',
     headers: headers(token),
-    body: JSON.stringify({ name, songs, coverColor }),
+    body: JSON.stringify({ name, songs, coverColor, visibility }),
   });
-  return r.json();
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || 'Error creando playlist');
+  return data;
 }
 
 export async function pcUpdatePlaylist(token, playlistId, updates) {
@@ -136,7 +229,9 @@ export async function pcUpdatePlaylist(token, playlistId, updates) {
     headers: headers(token),
     body: JSON.stringify(updates),
   });
-  return r.json();
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || 'Error actualizando playlist');
+  return data;
 }
 
 export async function pcDeletePlaylist(token, playlistId) {
@@ -144,19 +239,168 @@ export async function pcDeletePlaylist(token, playlistId) {
     method: 'DELETE',
     headers: headers(token),
   });
-  return r.json(); // { success: true }
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || 'Error eliminando playlist');
+  return data;
+}
+
+export async function pcSharePlaylist(token, playlistId) {
+  const r = await fetch(`${SERVER_URL}/pc/playlists/${encodeURIComponent(playlistId)}/share`, {
+    method: 'POST',
+    headers: headers(token),
+  });
+  if (!r.ok) throw new Error('Error creando el enlace');
+  return r.json();
+}
+
+export async function pcFetchSharedPlaylist(shareToken) {
+  const response = await fetch(`${SERVER_URL}/api/playlists/shared/${encodeURIComponent(shareToken)}`);
+  const playlist = await response.json();
+  if (!response.ok) throw new Error(playlist.error || 'No se pudo abrir la playlist compartida');
+  return playlist;
+}
+
+export async function pcImportSharedPlaylist(token, shareToken) {
+  const response = await fetch(`${SERVER_URL}/pc/playlists/shared/${encodeURIComponent(shareToken)}/import`, {
+    method: 'POST',
+    headers: headers(token),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'No se pudo añadir la playlist compartida');
+  return result;
+}
+
+export async function pcAcceptCollaboratorInvite(token, inviteToken) {
+  const response = await fetch(`${SERVER_URL}/pc/playlists/collaborator-invites/${encodeURIComponent(inviteToken)}/accept`, {
+    method: 'POST',
+    headers: headers(token),
+  });
+  const playlist = await response.json();
+  if (!response.ok) throw new Error(playlist.error || 'No se pudo aceptar la invitación');
+  return playlist;
+}
+
+export async function pcAddPlaylistCollaborator(token, playlistId, username, permission) {
+  const r = await fetch(`${SERVER_URL}/pc/playlists/${encodeURIComponent(playlistId)}/collaborators`, {
+    method: 'POST',
+    headers: headers(token),
+    body: JSON.stringify({ username, permission }),
+  });
+  if (!r.ok) throw new Error('No se pudo añadir al colaborador');
+  return r.json();
+}
+
+export async function pcCreateCollaboratorInvite(token, playlistId, permission) {
+  const response = await fetch(`${SERVER_URL}/pc/playlists/${encodeURIComponent(playlistId)}/collaborator-invites`, {
+    method: 'POST',
+    headers: headers(token),
+    body: JSON.stringify({ permission }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No se pudo crear el enlace de invitación');
+  return data;
+}
+
+export async function pcRemovePlaylistCollaborator(token, playlistId, username) {
+  const r = await fetch(`${SERVER_URL}/pc/playlists/${encodeURIComponent(playlistId)}/collaborators/${encodeURIComponent(username)}`, {
+    method: 'DELETE',
+    headers: headers(token),
+  });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || 'No se pudo quitar al colaborador');
+  return data;
+}
+
+export async function pcUploadPlaylistCover(token, playlistId, file) {
+  const form = new FormData();
+  form.append('cover', file);
+  const r = await fetch(`${SERVER_URL}/pc/playlists/${encodeURIComponent(playlistId)}/cover`, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: form,
+  });
+  if (!r.ok) throw new Error('Error subiendo la portada de la playlist');
+  return r.json();
+}
+
+// ─── Smart playlists ─────────────────────────────────────────────────────────
+
+async function pcSmartPlaylistJson(response) {
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Error en playlist inteligente');
+  return data;
+}
+
+export async function pcFetchSmartPlaylists(token) {
+  const r = await fetch(`${SERVER_URL}/pc/smart-playlists`, { headers: headers(token) });
+  return pcSmartPlaylistJson(r);
+}
+
+export async function pcFetchSmartPlaylistSongs(token, playlistId) {
+  const r = await fetch(`${SERVER_URL}/pc/smart-playlists/${encodeURIComponent(playlistId)}/songs`, {
+    headers: headers(token),
+  });
+  return pcSmartPlaylistJson(r);
+}
+
+export async function pcCreateSmartPlaylist(token, definition) {
+  const r = await fetch(`${SERVER_URL}/pc/smart-playlists`, {
+    method: 'POST',
+    headers: headers(token),
+    body: JSON.stringify(definition),
+  });
+  return pcSmartPlaylistJson(r);
+}
+
+export async function pcUpdateSmartPlaylist(token, playlistId, definition) {
+  const r = await fetch(`${SERVER_URL}/pc/smart-playlists/${encodeURIComponent(playlistId)}`, {
+    method: 'PUT',
+    headers: headers(token),
+    body: JSON.stringify(definition),
+  });
+  return pcSmartPlaylistJson(r);
+}
+
+export async function pcDeleteSmartPlaylist(token, playlistId) {
+  const r = await fetch(`${SERVER_URL}/pc/smart-playlists/${encodeURIComponent(playlistId)}`, {
+    method: 'DELETE',
+    headers: headers(token),
+  });
+  return pcSmartPlaylistJson(r);
 }
 
 // ─── Telemetría ──────────────────────────────────────────────────────────────
 
-export async function pcHeartbeat(token, { songId = null, isPlaying, elapsedMs = 0, playlistId = null, playlistType = null } = {}) {
+export async function pcHeartbeat(token, {
+  songId = null, isPlaying, elapsedMs = 0, playlistId = null, playlistType = null,
+  deviceId, positionMs = 0, durationMs = 0, song = null,
+} = {}) {
   const r = await fetch(`${SERVER_URL}/pc/heartbeat`, {
     method: 'POST',
     headers: headers(token),
-    body: JSON.stringify({ songId, isPlaying, elapsedMs, playlistId, playlistType }),
+    body: JSON.stringify({ songId, isPlaying, elapsedMs, playlistId, playlistType, deviceId, positionMs, durationMs, song }),
   });
   if (!r.ok) return { activeListeners: 0, newAchievements: [] };
   return r.json(); // { activeListeners: number, newAchievements: Achievement[] }
+}
+
+export async function pcFetchPlayback(token, deviceId) {
+  const response = await fetch(`${SERVER_URL}/pc/playback?deviceId=${encodeURIComponent(deviceId)}`, {
+    headers: headers(token),
+  });
+  if (!response.ok) throw new Error('No se pudo consultar la reproducción en otros dispositivos');
+  return response.json();
+}
+
+export async function pcControlPlayback(token, { sourceDeviceId, targetDeviceId, action }) {
+  const response = await fetch(`${SERVER_URL}/pc/playback/control`, {
+    method: 'POST',
+    headers: headers(token),
+    body: JSON.stringify({ sourceDeviceId, targetDeviceId, action }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No se pudo controlar la reproducción');
+  return data;
 }
 
 export async function pcSendLatency(token, latencyMs) {

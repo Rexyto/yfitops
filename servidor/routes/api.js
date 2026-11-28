@@ -1,18 +1,32 @@
 import fs from 'fs';
 import path from 'path';
 import jwt from 'jsonwebtoken';
-import { authMiddleware, webAuthMiddleware, hashPassword } from '../lib/auth.js';
+import {
+  authMiddleware,
+  webAuthMiddleware,
+  verifyPassword,
+  changeRequiredPassword,
+} from '../lib/auth.js';
 import { upload, uploadMemoryImage } from '../lib/upload.js';
 import { cleanupUnusedSongCovers, coverUrlForCleanup, songCoverUrls } from '../lib/coverFiles.js';
 import { convertImageToWebp, sharedCoverFilename } from '../lib/covers.js';
-import { readData, writeData, readDataPl, writeDataPl, readVersion, readChangelog, readStats, writeStats, readUsers, writeUsers, avg } from '../lib/storage.js';
+import { readData, writeData, readDataPl, writeDataPl, readFolderPlaylistMetadata, readFolderPlaylistSongPage, readVersion, readChangelog, readStats, writeStats, readUsers, writeUsers, avg } from '../lib/storage.js';
 import { processAudioFile, getAudioDuration, listPortadaFiles, matchCustomCover } from '../lib/audio.js';
-import { CANCIONES_DIR, PLAYLIST_DIR, PORTADAS_DIR, AUDIO_EXTS, JWT_SECRET } from '../lib/config.js';
+import { indexSongFile } from '../lib/songIngestion.js';
+import { CANCIONES_DIR, PLAYLIST_DIR, PORTADAS_DIR, PROFILE_COVERS_DIR, CONTACTO, AUDIO_EXTS, JWT_SECRET } from '../lib/config.js';
 import { activeListeners } from '../lib/activeListeners.js';
 import { syncPlaylistDir } from '../lib/watchers.js';
-import { addListeningSeconds, recordSongPlay, recordPlaylistPlay, getUserDailyListening, getMostPlayedSong, getMostPlayedPlaylist, getCurrentStreak, getUserListeningStats } from '../lib/userStats.js';
+import { addListeningSeconds, recordSongPlay, recordPlaylistPlay, getRecentSongPlays, getUserDailyListening, getMostPlayedSong, getMostPlayedPlaylist, getMostPlayedArtist, getMostPlayedGenre, getCurrentStreak, getUserListeningStats } from '../lib/userStats.js';
 import { evaluateUserAchievements, getUserAchievementsView, claimClientAchievement } from '../lib/achievements.js';
 import { uploadLimiter } from '../lib/rateLimit.js';
+import { registerRadioRoutes } from '../lib/radio.js';
+import { registerSmartPlaylistRoutes } from '../lib/smartPlaylists.js';
+import { registerUserPlaylistRoutes } from '../lib/userPlaylistRoutes.js';
+import { registerUserAccountRoutes } from '../lib/userAccountRoutes.js';
+import { parsePlaylistPageQuery } from '../lib/pagination.js';
+import { recordPerformanceMetric } from '../lib/performanceMetrics.js';
+import { registerSpotifyRoutes } from '../lib/spotify.js';
+import { registerPlaybackRoutes, updatePlaybackSession } from '../lib/playbackSessions.js';
 
 // Busca una canción por id tanto en la biblioteca principal (data.songs)
 // como en las canciones de las playlists de carpeta (dataPl.playlists[].songs).
@@ -30,20 +44,66 @@ function findSongMeta(songId, data, dataPl) {
 }
 
 export default function apiRoutes(app) {
+  registerSmartPlaylistRoutes(app, '/api', authMiddleware, req => req.user);
+  registerUserPlaylistRoutes(app, '/api', authMiddleware, req => req.user);
+  registerUserAccountRoutes(app, '/api', authMiddleware, req => req.user);
+  registerSpotifyRoutes(app, '/api', authMiddleware, req => req.user);
+  registerPlaybackRoutes(app, '/api', authMiddleware, req => req.user);
+  registerRadioRoutes(app, '/api', authMiddleware);
+  const adminOnly = (req, res) => res.status(403).json({ error: 'La biblioteca solo se modifica desde el panel de administración' });
+  app.post('/api/upload', authMiddleware, adminOnly);
+  app.put('/api/songs/:id', authMiddleware, adminOnly);
+  app.delete('/api/songs/:id', authMiddleware, adminOnly);
+  app.post('/api/songs/:id/cover', authMiddleware, adminOnly);
+  app.post('/api/sync', authMiddleware, adminOnly);
+  app.post('/api/folderplaylists/sync', authMiddleware, adminOnly);
+  app.post('/api/recalculate-durations', authMiddleware, adminOnly);
+  app.post('/api/refresh-covers', authMiddleware, adminOnly);
   app.post('/api/login', async (req, res) => {
     const { username, password } = req.body;
     if (!username || !password) return res.status(400).json({ error: 'Faltan datos' });
     const users = await readUsers();
     const user = users.find(u => u.username === username);
-    if (!user || hashPassword(password) !== user.password) return res.status(401).json({ error: 'Usuario o contrase�a incorrectos' });
-    const token = jwt.sign({ username: user.username, id: user.id }, JWT_SECRET, { expiresIn: '30d' });
+    const verification = user ? await verifyPassword(password, user.password) : { valid: false };
+    if (!verification.valid) return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
+    if (verification.upgradedHash) {
+      user.password = verification.upgradedHash;
+      await writeUsers(users);
+    }
+    if (user.mustChangePassword) return res.json({ mustChangePassword: true, username: user.username });
+    const token = jwt.sign(
+      { username: user.username, id: user.id, authVersion: user.authVersion || 0 },
+      JWT_SECRET,
+      { expiresIn: '30d' }
+    );
     activeListeners.set(user.id, { songId: null, isPlaying: false, timestamp: Date.now() });
     evaluateUserAchievements(user.id).catch(() => {});
     res.json({ token, username: user.username, id: user.id });
   });
 
+  app.post('/api/password/change', async (req, res) => {
+    const { username, currentPassword, newPassword, confirmPassword } = req.body;
+    if (![username, currentPassword, newPassword, confirmPassword].every(value => typeof value === 'string' && value)) {
+      return res.status(400).json({ error: 'Faltan datos para cambiar la contraseña' });
+    }
+    const users = await readUsers();
+    const user = users.find(item => item.username === username);
+    if (!user) return res.status(401).json({ error: 'Usuario o contraseña temporal incorrectos' });
+    const result = await changeRequiredPassword(users, user, currentPassword, newPassword, confirmPassword);
+    if (result.error) return res.status(result.status).json({ error: result.error });
+    const token = jwt.sign(
+      { username: user.username, id: user.id, authVersion: user.authVersion },
+      JWT_SECRET,
+      { expiresIn: '30d' }
+    );
+    res.json({ token, username: user.username, id: user.id });
+  });
+
   app.get('/api/verify', authMiddleware, (req, res) => res.json({ valid: true, username: req.user.username, id: req.user.id }));
-  app.get('/api/version', authMiddleware, async (req, res) => res.json(await readVersion()));
+  app.get('/api/version', authMiddleware, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await readVersion());
+  });
 
   app.post('/api/heartbeat', authMiddleware, async (req, res) => {
     // playlistId/playlistType son opcionales: si el cliente los manda,
@@ -51,6 +111,7 @@ export default function apiRoutes(app) {
     // "playlist más escuchada". Clientes antiguos que no los manden
     // siguen funcionando exactamente igual que antes.
     const { songId, isPlaying, elapsedMs, playlistId, playlistType } = req.body;
+    updatePlaybackSession(req.user.id, req.body, 'android');
     const prev = activeListeners.get(req.user.id);
     const now = Date.now();
     // Sólo cuenta como "nueva reproducción" si cambia la canción (o es la
@@ -60,6 +121,7 @@ export default function apiRoutes(app) {
     // (inflaba "canciones reproducidas", el contador de "misma canción
     // repetida" y disparaba logros de golpe). Un simple resume ya NO cuenta.
     const isNewPlay = !!(songId && isPlaying && (!prev || songId !== prev.songId));
+    let recentPlays;
 
     // IMPORTANTE: actualizar activeListeners AQUÍ, de forma síncrona y ANTES
     // de cualquier `await`. Si dos heartbeats casi simultáneos del mismo
@@ -92,6 +154,7 @@ export default function apiRoutes(app) {
         const dataPl = await readDataPl();
         const song = findSongMeta(songId, data, dataPl);
         await recordSongPlay(req.user.id, { id: songId, title: song?.title, artist: song?.artist });
+        recentPlays = await getRecentSongPlays(req.user.id);
 
         if (playlistId) {
           const type = playlistType === 'folder' ? 'folder' : 'manual';
@@ -132,6 +195,7 @@ export default function apiRoutes(app) {
     const response = {
       activeListeners: count,
       newAchievements: newAchievements.map(a => ({ id: a.id, icon: a.icon, title: a.title, description: a.description })),
+      ...(recentPlays ? { recentPlays } : {}),
     };
     if (req.rateLimitWarning) response.warning = req.rateLimitWarning;
     res.json(response);
@@ -156,16 +220,16 @@ export default function apiRoutes(app) {
 
   app.get('/api/songs', authMiddleware, async (req, res) => {
     const data = await readData();
-    const files = await fs.promises.readdir(CANCIONES_DIR);
-    const audioFiles = new Set(files.filter(f => AUDIO_EXTS.includes(path.extname(f).toLowerCase())));
-    const before = data.songs.length;
-    data.songs = data.songs.filter(s => audioFiles.has(s.filename));
-    if (data.songs.length < before) await writeData(data);
     const { search } = req.query;
     let songs = data.songs;
     if (search) {
-      const s = search.toLowerCase();
-      songs = songs.filter(song => song.title.toLowerCase().includes(s) || song.artist.toLowerCase().includes(s));
+      const s = String(search).toLowerCase();
+      songs = songs.filter(song =>
+        String(song.title || '').toLowerCase().includes(s)
+        || String(song.artist || '').toLowerCase().includes(s)
+        || String(song.album || '').toLowerCase().includes(s)
+        || String(song.genre || '').toLowerCase().includes(s)
+      );
     }
     res.json(songs);
   });
@@ -181,10 +245,15 @@ export default function apiRoutes(app) {
 
   app.post('/api/upload', authMiddleware, uploadLimiter, upload.single('audio'), async (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No se subi� archivo' });
-    const data = await readData();
-    if (data.songs.some(s => s.filename === req.file.filename)) return res.json(data.songs.find(s => s.filename === req.file.filename));
     const _uploadStart = Date.now();
-    const song = await processAudioFile(req.file.filename);
+    const indexedSong = await indexSongFile(req.file.filename);
+    if (!indexedSong) {
+      const data = await readData();
+      const existingSong = data.songs.find(item => item.filename === req.file.filename);
+      if (!existingSong) return res.status(409).json({ error: 'La canción ya se está procesando' });
+      return res.json(existingSong);
+    }
+    const song = indexedSong;
 
     try {
       const stats = await readStats();
@@ -193,8 +262,6 @@ export default function apiRoutes(app) {
       await writeStats(stats);
     } catch {}
 
-    data.songs.push(song);
-    await writeData(data);
     console.log(`[DB] Añadida canción "${song.title}"${song.artist !== 'Desconocido' ? ` - ${song.artist}` : ''} (${song.filename})`);
     const users = await readUsers();
     const userIdx = users.findIndex(u => u.id === req.user.id);
@@ -287,44 +354,24 @@ export default function apiRoutes(app) {
     res.json({ success: true });
   });
 
-  app.get('/api/playlists', authMiddleware, async (req, res) => {
-    const data = await readData();
-    res.json((data.playlists || []).filter(p => p.userId === req.user.id));
-  });
-
-  app.post('/api/playlists', authMiddleware, async (req, res) => {
-    const data = await readData();
-    if (!data.playlists) data.playlists = [];
-    const playlist = { id: Date.now().toString(), name: req.body.name, songs: req.body.songs || [], coverColor: req.body.coverColor || '#1DB954', userId: req.user.id, createdAt: new Date().toISOString() };
-    data.playlists.push(playlist);
-    await writeData(data);
-    evaluateUserAchievements(req.user.id).catch(() => {});
-    res.json(playlist);
-  });
-
-  app.put('/api/playlists/:id', authMiddleware, async (req, res) => {
-    const data = await readData();
-    const idx = data.playlists.findIndex(p => p.id === req.params.id && p.userId === req.user.id);
-    if (idx === -1) return res.status(404).json({ error: 'No encontrada' });
-    data.playlists[idx] = { ...data.playlists[idx], ...req.body, id: req.params.id, userId: req.user.id };
-    await writeData(data);
-    res.json(data.playlists[idx]);
-  });
-
-  app.delete('/api/playlists/:id', authMiddleware, async (req, res) => {
-    const data = await readData();
-    data.playlists = (data.playlists || []).filter(p => !(p.id === req.params.id && p.userId === req.user.id));
-    await writeData(data);
-    res.json({ success: true });
-  });
-
   app.get('/api/folderplaylists', authMiddleware, async (req, res) => {
-    const data = await readDataPl();
+    if (req.query.includeSongs === 'false') {
+      return res.json(await readFolderPlaylistMetadata());
+    }
+    const data = await readDataPl({ throwOnError: true });
     res.json(data.playlists);
   });
 
+  app.get('/api/folderplaylists/:id/songs', authMiddleware, async (req, res) => {
+    const page = parsePlaylistPageQuery(req.query);
+    if (!page) return res.status(400).json({ error: 'Paginación no válida' });
+    const result = await readFolderPlaylistSongPage(req.params.id, page);
+    if (!result) return res.status(404).json({ error: 'Playlist no encontrada' });
+    res.json(result);
+  });
+
   app.post('/api/folderplaylists/sync', authMiddleware, async (req, res) => {
-    await syncPlaylistDir({ retryMissingCovers: true });
+    await syncPlaylistDir({ fetchMissingCovers: false });
     const data = await readDataPl();
     res.json({ success: true, count: data.playlists.length });
   });
@@ -374,7 +421,7 @@ export default function apiRoutes(app) {
       }
     }
     await writeData(data);
-    await syncPlaylistDir({ retryMissingCovers: true });
+    await syncPlaylistDir({ fetchMissingCovers: false });
 
     const dataPl = await readDataPl();
     const matchedInPlaylists = dataPl.playlists.reduce(
@@ -388,6 +435,15 @@ export default function apiRoutes(app) {
   app.get('/api/changelog', authMiddleware, async (req, res) => res.json(await readChangelog()));
 
   app.get('/api/ping', authMiddleware, (req, res) => res.json({ pong: Date.now() }));
+
+  app.post('/api/performance', authMiddleware, async (req, res) => {
+    const durationMs = Number(req.body.durationMs);
+    if (req.body.metricType !== 'playback_start' || !Number.isInteger(durationMs) || durationMs < 0 || durationMs > 300000) {
+      return res.status(400).json({ error: 'Medición de rendimiento no válida' });
+    }
+    await recordPerformanceMetric({ metricType: 'playback_start', platform: 'android', durationMs });
+    res.status(202).json({ recorded: true });
+  });
 
   app.get('/api/stats', webAuthMiddleware, async (req, res) => {
     if (req.webUser.role !== 'superadmin') return res.status(403).json({ error: 'Sin permisos' });
@@ -438,11 +494,13 @@ export default function apiRoutes(app) {
   // ── Estadísticas personales ──────────────────────────────
   app.get('/api/stats/me', authMiddleware, async (req, res) => {
     try {
-      const [listening, daily, mostPlayedSong, mostPlayedPlaylist, streak] = await Promise.all([
+      const [listening, daily, mostPlayedSong, mostPlayedPlaylist, mostPlayedArtist, mostPlayedGenre, streak] = await Promise.all([
         getUserListeningStats(req.user.id),
         getUserDailyListening(req.user.id, 30),
         getMostPlayedSong(req.user.id),
         getMostPlayedPlaylist(req.user.id),
+        getMostPlayedArtist(req.user.id),
+        getMostPlayedGenre(req.user.id),
         getCurrentStreak(req.user.id),
       ]);
 
@@ -454,6 +512,8 @@ export default function apiRoutes(app) {
         dailyListening: daily,
         mostPlayedSong,
         mostPlayedPlaylist,
+        mostPlayedArtist,
+        mostPlayedGenre,
       });
     } catch (error) {
       res.status(500).json({ error: 'Error al obtener estadísticas personales' });

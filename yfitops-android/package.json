@@ -1,6 +1,6 @@
 {
   "name": "music-app",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "main": "index.js",
   "scripts": {
     "postinstall": "patch-package",
@@ -50,5 +50,5 @@
   "description": "",
   "keywords": [],
   "author": "",
-  "license": "ISC"
+  "license": "SEE LICENSE IN ../../LICENSE.md"
 }

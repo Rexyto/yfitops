@@ -62,17 +62,60 @@ export async function recordSongPlay(userId, song) {
     );
 
     await connection.execute(
-      `INSERT INTO user_song_plays (user_id, song_id, song_title, song_artist, play_count, last_played_at)
-       VALUES (?, ?, ?, ?, 1, NOW())
+      `INSERT INTO user_song_plays (user_id, song_id, song_title, song_artist, song_genre, play_count, last_played_at)
+       VALUES (?, ?, ?, ?, ?, 1, NOW())
        ON DUPLICATE KEY UPDATE
          play_count = play_count + 1,
          song_title = VALUES(song_title),
          song_artist = VALUES(song_artist),
+         song_genre = VALUES(song_genre),
          last_played_at = NOW()`,
+      [userId, song.id, song.title || 'Desconocido', song.artist || 'Desconocido', song.genre || '']
+    );
+
+    await connection.execute(
+      `INSERT INTO user_play_history (user_id, song_id, song_title, song_artist)
+       VALUES (?, ?, ?, ?)`,
       [userId, song.id, song.title || 'Desconocido', song.artist || 'Desconocido']
+    );
+    await connection.execute(
+      `DELETE FROM user_play_history
+       WHERE user_id = ?
+         AND id NOT IN (
+           SELECT id FROM (
+             SELECT id FROM user_play_history
+             WHERE user_id = ?
+             ORDER BY played_at DESC, id DESC
+             LIMIT 10
+           ) AS recent_plays
+         )`,
+      [userId, userId]
     );
   } catch (error) {
     console.error('[USERSTATS] Error registrando reproducción de canción:', error.message);
+  }
+}
+
+export async function getRecentSongPlays(userId) {
+  const connection = await getConnection();
+  try {
+    const [rows] = await connection.execute(
+      `SELECT song_id, song_title, song_artist, played_at
+       FROM user_play_history
+       WHERE user_id = ?
+       ORDER BY played_at DESC, id DESC
+       LIMIT 10`,
+      [userId]
+    );
+    return rows.map(row => ({
+      id: row.song_id,
+      title: row.song_title,
+      artist: row.song_artist,
+      playedAt: row.played_at,
+    }));
+  } catch (error) {
+    console.error('[USERSTATS] Error leyendo historial reciente:', error.message);
+    throw error;
   }
 }
 
@@ -163,20 +206,103 @@ export async function getMostPlayedPlaylist(userId) {
   const connection = await getConnection();
   try {
     const [rows] = await connection.execute(
-      `SELECT playlist_id, playlist_type, playlist_name, play_count, last_played_at
-       FROM user_playlist_plays WHERE user_id = ?
-       ORDER BY play_count DESC, last_played_at DESC LIMIT 1`,
-      [userId]
+      `SELECT playlist_id, MAX(playlist_name) AS playlist_name,
+              SUM(play_count) AS play_count
+       FROM (
+         SELECT history.playlist_id, playlist.name AS playlist_name,
+                history.play_count, history.last_played_at
+         FROM user_playlist_plays AS history
+         JOIN playlists AS playlist ON playlist.id = history.playlist_id
+         WHERE history.user_id = ? AND history.playlist_type = 'manual'
+
+         UNION ALL
+
+         SELECT imported.playlist_id, playlist.name AS playlist_name,
+                history.play_count, history.last_played_at
+         FROM user_playlist_plays AS history
+         JOIN folder_playlist_imports AS imported
+           ON imported.folder_playlist_id = history.playlist_id
+          AND imported.user_id = history.user_id
+         JOIN playlists AS playlist ON playlist.id = imported.playlist_id
+         WHERE history.user_id = ? AND history.playlist_type = 'folder'
+       ) AS virtual_playlist_plays
+       GROUP BY playlist_id
+       ORDER BY SUM(play_count) DESC, MAX(last_played_at) DESC
+       LIMIT 1`,
+      [userId, userId]
     );
     if (!rows[0]) return null;
     return {
       id: rows[0].playlist_id,
-      type: rows[0].playlist_type,
       name: rows[0].playlist_name,
       playCount: rows[0].play_count,
+      type: 'manual',
     };
   } catch (error) {
     console.error('[USERSTATS] Error leyendo playlist más escuchada:', error.message);
+    return null;
+  }
+}
+
+export async function getMostPlayedArtist(userId) {
+  const connection = await getConnection();
+  try {
+    const [rows] = await connection.execute(
+      `SELECT MAX(TRIM(song_artist)) AS name, SUM(play_count) AS play_count
+       FROM user_song_plays
+       WHERE user_id = ?
+         AND TRIM(song_artist) <> ''
+         AND LOWER(TRIM(song_artist)) <> 'desconocido'
+       GROUP BY LOWER(TRIM(song_artist))
+       ORDER BY SUM(play_count) DESC, MAX(last_played_at) DESC
+       LIMIT 1`,
+      [userId]
+    );
+    if (!rows[0]) return null;
+    return { name: rows[0].name, playCount: Number(rows[0].play_count) || 0 };
+  } catch (error) {
+    console.error('[USERSTATS] Error leyendo artista más escuchado:', error.message);
+    return null;
+  }
+}
+
+export async function getMostPlayedGenre(userId) {
+  const connection = await getConnection();
+  try {
+    const [rows] = await connection.execute(
+      `SELECT song_genre, play_count, last_played_at
+       FROM user_song_plays
+       WHERE user_id = ? AND TRIM(song_genre) <> ''`,
+      [userId]
+    );
+    const totals = new Map();
+    for (const row of rows) {
+      const plays = Number(row.play_count) || 0;
+      const names = new Set(
+        String(row.song_genre || '')
+          .split(/[,;|]/)
+          .map(name => name.trim())
+          .filter(Boolean)
+      );
+      for (const name of names) {
+        const key = name.toLocaleLowerCase();
+        const current = totals.get(key) || { name, playCount: 0, lastPlayedAt: '' };
+        current.playCount += plays;
+        current.lastPlayedAt = String(row.last_played_at) > current.lastPlayedAt
+          ? String(row.last_played_at)
+          : current.lastPlayedAt;
+        totals.set(key, current);
+      }
+    }
+    const mostPlayed = [...totals.values()].sort((a, b) =>
+      b.playCount - a.playCount
+      || b.lastPlayedAt.localeCompare(a.lastPlayedAt)
+      || a.name.localeCompare(b.name)
+    )[0];
+    if (!mostPlayed) return null;
+    return { name: mostPlayed.name, playCount: mostPlayed.playCount };
+  } catch (error) {
+    console.error('[USERSTATS] Error leyendo género más escuchado:', error.message);
     return null;
   }
 }

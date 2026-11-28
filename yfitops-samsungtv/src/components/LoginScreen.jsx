@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import useMusicStore from '../store/MusicStore';
-import { pcLogin } from '../api';
+import { pcChangeTemporaryPassword, pcLogin } from '../api';
 import { useT } from '../i18n';
 import logo from '../../public/logo.png';
 
@@ -9,12 +9,18 @@ export default function LoginScreen() {
   const t = useT();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [temporaryPassword, setTemporaryPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [mustChangePassword, setMustChangePassword] = useState(false);
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   const userRef = useRef(null);
   const passRef = useRef(null);
+  const newPasswordRef = useRef(null);
+  const confirmPasswordRef = useRef(null);
 
   const handleLogin = async (e) => {
     e?.preventDefault();
@@ -22,6 +28,31 @@ export default function LoginScreen() {
     setLoading(true); setError('');
     try {
       const data = await pcLogin(username.trim(), password.trim());
+      if (data.mustChangePassword) {
+        setTemporaryPassword(password);
+        setPassword('');
+        setMustChangePassword(true);
+        setTimeout(() => newPasswordRef.current?.focus(), 0);
+        return;
+      }
+      await login(data.token, data.username);
+    } catch (err) {
+      setError(err.message || t('login.errorConnection'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleChangePassword = async (e) => {
+    e?.preventDefault();
+    setError('');
+    if (newPassword !== confirmPassword) { setError(t('login.passwordMismatch')); return; }
+    setLoading(true);
+    try {
+      const data = await pcChangeTemporaryPassword(
+        username.trim(), temporaryPassword, newPassword, confirmPassword,
+      );
+      setTemporaryPassword('');
       await login(data.token, data.username);
     } catch (err) {
       setError(err.message || t('login.errorConnection'));
@@ -66,7 +97,9 @@ export default function LoginScreen() {
 
         {/* onSubmit sigue aquí solo por si algún día se añade un <button type="submit">
             extra; el envío real siempre pasa por handleLogin(), nunca por un Enter suelto. */}
-        <form onSubmit={handleLogin} style={styles.form}>
+        {mustChangePassword && <p style={styles.notice}>{t('login.mustChangePassword')} {t('login.passwordRules')}</p>}
+        <form onSubmit={mustChangePassword ? handleChangePassword : handleLogin} style={styles.form}>
+          {!mustChangePassword && <>
           <div style={styles.inputWrap}>
             <span style={styles.inputIcon}>👤</span>
             <input
@@ -95,7 +128,38 @@ export default function LoginScreen() {
               autoComplete="current-password"
             />
           </div>
+          </>}
 
+          {mustChangePassword && <>
+            <div style={styles.inputWrap}>
+              <span style={styles.inputIcon}>🔒</span>
+              <input
+                ref={newPasswordRef}
+                style={styles.input}
+                type={showPass ? 'text' : 'password'}
+                placeholder={t('login.newPassword')}
+                value={newPassword}
+                onChange={e => setNewPassword(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), e.stopPropagation(), confirmPasswordRef.current?.focus())}
+                autoComplete="new-password"
+              />
+            </div>
+            <div style={styles.inputWrap}>
+              <span style={styles.inputIcon}>🔒</span>
+              <input
+                ref={confirmPasswordRef}
+                style={styles.input}
+                type={showPass ? 'text' : 'password'}
+                placeholder={t('login.confirmPassword')}
+                value={confirmPassword}
+                onChange={e => setConfirmPassword(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), e.stopPropagation(), handleChangePassword())}
+                autoComplete="new-password"
+              />
+            </div>
+          </>}
+
+          {!mustChangePassword && <>
           {/* Fila propia para mostrar/ocultar contraseña: con el mando, mientras
               el campo de texto tiene el foco las flechas ← → mueven el CURSOR
               del teclado a propósito (para poder corregir una letra), así que
@@ -109,6 +173,16 @@ export default function LoginScreen() {
             <span style={styles.showPassIcon}>{showPass ? '🙈' : '👁'}</span>
             <span>{showPass ? t('login.hidePassword') : t('login.showPassword')}</span>
           </button>
+          </>}
+
+          {mustChangePassword && <button
+            type="button"
+            style={styles.showPassRow}
+            onClick={() => setShowPass(v => !v)}
+          >
+            <span style={styles.showPassIcon}>{showPass ? '🙈' : '👁'}</span>
+            <span>{showPass ? t('login.hidePassword') : t('login.showPassword')}</span>
+          </button>}
 
           {error && <p style={styles.error}>{error}</p>}
 
@@ -117,7 +191,7 @@ export default function LoginScreen() {
             style={{ ...styles.loginBtn, opacity: loading ? 0.6 : 1 }}
             disabled={loading}
           >
-            {loading ? t('login.signingIn') : t('login.signIn')}
+            {loading ? t('login.signingIn') : mustChangePassword ? t('login.changePassword') : t('login.signIn')}
           </button>
         </form>
       </div>
@@ -145,5 +219,6 @@ const styles = {
   },
   showPassIcon: { fontSize: 19 },
   error: { color: '#ff5555', fontSize: 17, textAlign: 'center' },
+  notice: { color: 'var(--text-muted)', fontSize: 16, lineHeight: 1.5, textAlign: 'center', marginBottom: 20 },
   loginBtn: { background: '#1ed760', border: 'none', borderRadius: 14, padding: '22px 0', color: '#000', fontWeight: 800, fontSize: 22, cursor: 'pointer', marginTop: 10 },
 };

@@ -1,177 +1,144 @@
 import { useEffect, useState } from 'react';
 
-interface VersionData {
+interface UpdateData {
   version: string;
+  versionCode: number;
+  packageName: string;
   apkUrl?: string;
-  pc?: {
-    version: string;
-    exeUrl?: string;
-  };
-}
-
-interface ChangelogData {
-  version: string;
+  apkSha256?: string;
   notes: string;
   pc?: {
     version: string;
+    exeUrl?: string;
+    exeSha256?: string;
     notes: string;
   };
 }
 
+function DownloadIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3" />
+    </svg>
+  );
+}
+
+function PlatformIcon({ platform }: { platform: 'android' | 'pc' }) {
+  return platform === 'android' ? (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M7 8h10a3 3 0 0 1 3 3v6a2 2 0 0 1-2 2h-1v2h-2v-2H9v2H7v-2H6a2 2 0 0 1-2-2v-6a3 3 0 0 1 3-3Z" />
+      <path d="m7 5-1.5-2M17 5l1.5-2M8 12h.01M16 12h.01" />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="13" rx="2" />
+      <path d="M8 21h8m-4-4v4" />
+    </svg>
+  );
+}
+
 export default function VersionPage() {
-  const [version, setVersion] = useState<VersionData | null>(null);
-  const [changelog, setChangelog] = useState<ChangelogData | null>(null);
+  const [updates, setUpdates] = useState<UpdateData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const vRes = await fetch('/web/version', { credentials: 'include' });
-        const chRes = await fetch('/api/changelog', {
-          headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-        });
-
-        if (vRes.ok) setVersion(await vRes.json());
-        if (chRes.ok) setChangelog(await chRes.json());
-      } catch (error) {
-        console.error('Error:', error);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchData();
+    let active = true;
+    fetch('/web/updates', { credentials: 'include' })
+      .then(response => {
+        if (!response.ok) throw new Error('No se pudieron cargar las descargas');
+        return response.json();
+      })
+      .then(data => {
+        if (active) setUpdates(data);
+      })
+      .catch(() => {
+        if (active) setError('No pudimos cargar los instaladores. Vuelve a intentarlo más tarde.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
   }, []);
 
   if (loading) {
-    return <div className="page">Cargando versiones...</div>;
+    return <div className="page"><div className="loading"><div className="spinner" />Preparando descargas...</div></div>;
+  }
+  if (error || !updates) {
+    return <div className="page"><div className="alert alert-error" role="alert">{error || 'No hay información de descarga disponible.'}</div></div>;
   }
 
+  const platforms = [
+    {
+      id: 'android',
+      name: 'Android',
+      description: 'Lleva tu biblioteca y tus playlists contigo.',
+      version: updates.version,
+      notes: updates.notes,
+      url: updates.apkUrl || `/downloads/yfitopsapp-${updates.version}.apk`,
+      checksum: updates.apkSha256,
+      file: `APK · ${updates.packageName}`,
+      icon: <PlatformIcon platform="android" />,
+      className: 'download-card-android',
+    },
+    {
+      id: 'pc',
+      name: 'Windows',
+      description: 'Tu experiencia completa de YFitops en el escritorio.',
+      version: updates.pc?.version,
+      notes: updates.pc?.notes,
+      url: updates.pc?.exeUrl || (updates.pc?.version ? `/downloads/yfitopspc-${updates.pc.version}.exe` : ''),
+      checksum: updates.pc?.exeSha256,
+      file: 'Instalador · EXE',
+      icon: <PlatformIcon platform="pc" />,
+      className: 'download-card-windows',
+    },
+  ];
+
   return (
-    <div className="page">
-      <div className="page-header">
-        <div className="page-title">Versiones y actualizaciones</div>
-        <div className="page-subtitle">Descarga la última versión para tu plataforma</div>
-      </div>
+    <div className="page downloads-page">
+      <header className="downloads-heading">
+        <span className="home-section-kicker">DESCARGAS OFICIALES</span>
+        <h1>YFitops en tus dispositivos</h1>
+        <p>Instala la aplicación y sigue escuchando desde donde quieras.</p>
+      </header>
 
-      <div style={{ marginBottom: '2rem' }}>
-        <div className="page-subtitle" style={{ marginBottom: '1rem' }}>Aplicación Móvil (Android)</div>
-        <div className="card" style={{ borderLeft: '4px solid var(--accent)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start' }}>
-            <div>
-              <h3 style={{ fontSize: '1.3rem', marginBottom: '0.5rem' }}>v{version?.version}</h3>
-              <p style={{ color: 'var(--accent)', fontWeight: '600', marginBottom: '1rem' }}>Versión actual</p>
-              <div style={{ 
-                fontSize: '0.875rem', 
-                color: 'var(--text-2)', 
-                lineHeight: '1.8',
-                whiteSpace: 'pre-wrap'
-              }}>
-                {changelog?.notes}
-              </div>
+      <section className="downloads-grid" aria-label="Aplicaciones disponibles">
+        {platforms.map(platform => (
+          <article className={`download-card ${platform.className}`} key={platform.id}>
+            <div className="download-card-top">
+              <span className="download-platform-icon">{platform.icon}</span>
+              <span className="download-current">DESCARGA OFICIAL</span>
             </div>
-            <a
-              href="/downloads/yfitopsapp.apk"
-              style={{
-                padding: '0.75rem 1.5rem',
-                background: 'var(--accent)',
-                color: '#000',
-                borderRadius: '8px',
-                textDecoration: 'none',
-                fontWeight: '600',
-                fontSize: '0.9rem',
-                whiteSpace: 'nowrap',
-                marginLeft: '1rem'
-              }}
-            >
-              Descargar APK
+            <div className="download-card-copy">
+              <span>{platform.file}</span>
+              <h2>{platform.name}</h2>
+              <p>{platform.description}</p>
+            </div>
+            <div className="download-version-line">
+              <strong>v{platform.version || '—'}</strong>
+              <span>{platform.id === 'android' ? 'Teléfonos y tablets' : 'Windows 10 y posteriores'}</span>
+            </div>
+            {platform.notes && <details className="download-notes">
+              <summary>Qué incluye esta versión</summary>
+              <p>{platform.notes}</p>
+            </details>}
+            <a className="download-action" href={platform.url} download>
+              <DownloadIcon />
+              Descargar para {platform.name}
             </a>
-          </div>
-        </div>
-      </div>
+            {platform.checksum && <details className="download-checksum">
+              <summary>Verificar archivo (SHA-256)</summary>
+              <code>{platform.checksum}</code>
+            </details>}
+          </article>
+        ))}
+      </section>
 
-      <div style={{ marginBottom: '2rem' }}>
-        <div className="page-subtitle" style={{ marginBottom: '1rem' }}>Aplicación PC (Windows)</div>
-        <div className="card" style={{ borderLeft: '4px solid #5865F2' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start' }}>
-            <div>
-              <h3 style={{ fontSize: '1.3rem', marginBottom: '0.5rem' }}>v{version?.pc?.version || '1.0.0'}</h3>
-              <p style={{ color: '#5865F2', fontWeight: '600', marginBottom: '1rem' }}>Nuevo</p>
-              <div style={{ 
-                fontSize: '0.875rem', 
-                color: 'var(--text-2)', 
-                lineHeight: '1.8',
-                whiteSpace: 'pre-wrap'
-              }}>
-                {changelog?.pc?.notes || '• Aplicación de PC totalmente nueva\n• Interfaz elegante\n• Control completo de reproducción\n• Sincronización con tu cuenta'}
-              </div>
-            </div>
-            <a
-              href="/downloads/yfitopspc.exe"
-              style={{
-                padding: '0.75rem 1.5rem',
-                background: '#5865F2',
-                color: '#fff',
-                borderRadius: '8px',
-                textDecoration: 'none',
-                fontWeight: '600',
-                fontSize: '0.9rem',
-                whiteSpace: 'nowrap',
-                marginLeft: '1rem'
-              }}
-            >
-              Descargar EXE
-            </a>
-          </div>
-        </div>
-      </div>
-
-      <div>
-        <div className="page-subtitle" style={{ marginBottom: '1rem' }}>Historial de versiones</div>
-        
-        <div className="card" style={{ marginBottom: '1rem', background: 'var(--bg-2)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start' }}>
-            <div>
-              <h4 style={{ fontSize: '1.1rem', marginBottom: '0.3rem' }}>v2.0.0</h4>
-              <p style={{ fontSize: '0.85rem', color: 'var(--text-3)', marginBottom: '0.75rem' }}>28 de Abril, 2026</p>
-              <ul style={{ fontSize: '0.875rem', color: 'var(--text-2)', marginLeft: '1.2rem', lineHeight: '1.8' }}>
-                <li>Arreglado bug de iconos — ahora se ven correctamente en todos los dispositivos</li>
-                <li>Soporte multiusuario — varios usuarios pueden usar la app con su cuenta propia</li>
-                <li>Mejorado el sistema de favoritos — ya no desaparecen al marcarlos</li>
-                <li>Mejorada la latencia de carga de canciones</li>
-                <li>La música ahora avanza a la siguiente canción aunque la pantalla esté apagada</li>
-                <li>Nuevo panel de estadísticas en el servidor</li>
-              </ul>
-            </div>
-            <span className="badge badge-green" style={{ marginLeft: '1rem', whiteSpace: 'nowrap' }}>Actual</span>
-          </div>
-        </div>
-
-        <div className="card" style={{ marginBottom: '1rem', background: 'var(--bg-2)' }}>
-          <div>
-            <h4 style={{ fontSize: '1.1rem', marginBottom: '0.3rem' }}>v1.0.0</h4>
-            <p style={{ fontSize: '0.85rem', color: 'var(--text-3)', marginBottom: '0.75rem' }}>20 de Abril, 2026</p>
-            <ul style={{ fontSize: '0.875rem', color: 'var(--text-2)', marginLeft: '1.2rem', lineHeight: '1.8' }}>
-              <li>API de búsqueda mejorada</li>
-              <li>Habilitada la creación de usuarios</li>
-              <li>Soporte para colecciones y playlists</li>
-              <li>Arreglado bug con iconos</li>
-            </ul>
-          </div>
-        </div>
-
-        <div className="card" style={{ background: 'var(--bg-2)' }}>
-          <div>
-            <h4 style={{ fontSize: '1.1rem', marginBottom: '0.3rem' }}>v0.0.1</h4>
-            <p style={{ fontSize: '0.85rem', color: 'var(--text-3)', marginBottom: '0.75rem' }}>6 de Abril, 2026</p>
-            <ul style={{ fontSize: '0.875rem', color: 'var(--text-2)', marginLeft: '1.2rem', lineHeight: '1.8' }}>
-              <li>Lanzamiento inicial</li>
-              <li>Reproducción básica de música</li>
-              <li>Subida de canciones al servidor</li>
-            </ul>
-          </div>
-        </div>
-      </div>
+      <aside className="downloads-help">
+        <span aria-hidden="true">i</span>
+        <p>Descarga solo instaladores desde esta página. Android puede pedir permiso para instalar aplicaciones obtenidas fuera de Play Store; Windows puede mostrar una confirmación antes de abrir el instalador.</p>
+      </aside>
     </div>
   );
 }

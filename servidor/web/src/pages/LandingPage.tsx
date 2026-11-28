@@ -1,55 +1,86 @@
 import { Link } from 'react-router-dom';
 
-const PlayIcon = () => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-    <circle cx="12" cy="12" r="10" />
-    <polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none" />
-  </svg>
-);
-
-const ShieldIcon = () => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-  </svg>
-);
-
 export default function LandingPage() {
   return (
-    <>
-      <section className="hero">
-        <span className="hero-badge">● Servidor activo</span>
-        <h1>Bienvenido a YFitops</h1>
-        <p>
-          YFitops es tu panel de música y administración. Inicia sesión para
-          controlar usuarios, ver estadísticas y actualizar versiones.
-        </p>
-        <div className="hero-actions">
-          <Link to="/login" className="hero-btn-primary">Acceder al panel</Link>
+    <div className="landing-page">
+      <section className="landing-hero" aria-labelledby="landing-title">
+        <div className="landing-copy">
+          <h1 id="landing-title">
+            Toda tu música,
+            <br />
+            <span>en un solo lugar.</span>
+          </h1>
+          <p>
+            YFitops reúne tu biblioteca y tus playlists para que puedas
+            escuchar desde la web y tus aplicaciones.
+          </p>
+          <div className="landing-actions">
+            <Link to="/login" className="landing-primary-action">
+              Entrar en YFitops
+            </Link>
+            <Link to="/status" className="landing-secondary-action">
+              Estado del servicio
+            </Link>
+          </div>
+          <p className="landing-access-note">
+            Servicio privado. Necesitas una cuenta autorizada para acceder.
+          </p>
+        </div>
+
+        <aside className="landing-library" aria-label="Qué puedes hacer con YFitops">
+          <h2>Tu música, organizada</h2>
+          <p>Un mismo espacio para encontrar lo que quieres escuchar.</p>
+          <div className="landing-library-list">
+            <div>
+              <strong>Biblioteca</strong>
+              <span>Busca canciones y vuelve a tus favoritos.</span>
+            </div>
+            <div>
+              <strong>Playlists</strong>
+              <span>Agrupa la música a tu manera.</span>
+            </div>
+            <div>
+              <strong>Tus dispositivos</strong>
+              <span>Continúa desde la web o una aplicación.</span>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <section className="landing-capabilities" aria-labelledby="capabilities-title">
+        <div className="landing-section-heading">
+          <h2 id="capabilities-title">Una biblioteca que se adapta a ti</h2>
+          <p>
+            Guarda tus favoritos, crea playlists y accede a tu colección desde
+            los dispositivos compatibles.
+          </p>
+        </div>
+
+        <div className="landing-capability-grid">
+          <article className="landing-capability">
+            <h3>Escucha</h3>
+            <p>Encuentra una canción y ponla a sonar sin pasos innecesarios.</p>
+          </article>
+          <article className="landing-capability">
+            <h3>Organiza</h3>
+            <p>Reúne tus canciones en playlists personales o compartidas.</p>
+          </article>
+          <article className="landing-capability">
+            <h3>Continúa</h3>
+            <p>Usa YFitops en la web y en las aplicaciones disponibles.</p>
+          </article>
         </div>
       </section>
 
-      <section className="features-section">
-        <div className="features-heading">¿Qué puedes hacer?</div>
-        <div className="features-grid">
-          <div className="feature-card">
-            <div className="feature-icon"><PlayIcon /></div>
-            <h3>Escucha y controla</h3>
-            <p>
-              Accede al servidor de música desde el navegador, controla las
-              listas de reproducción y consulta el estado de actividad en
-              tiempo real.
-            </p>
-          </div>
-          <div className="feature-card">
-            <div className="feature-icon"><ShieldIcon /></div>
-            <h3>Administra todo</h3>
-            <p>
-              Gestiona usuarios, revisa estadísticas y descarga las
-              aplicaciones móvil y PC desde un solo lugar.
-            </p>
-          </div>
+      <section className="landing-access" aria-label="Acceso al servicio">
+        <div>
+          <h2>¿Ya tienes una cuenta?</h2>
+          <p>Inicia sesión para volver a tu biblioteca.</p>
         </div>
+        <Link to="/login" className="landing-secondary-action">
+          Acceder a mi cuenta
+        </Link>
       </section>
-    </>
+    </div>
   );
 }

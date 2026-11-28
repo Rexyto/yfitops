@@ -1,9 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { shallow } from 'zustand/shallow';
 import useMusicStore from '../store/MusicStore';
 import useSettingsStore from '../store/SettingsStore';
 import { useT } from '../i18n';
-import { SERVER_URL } from '../api';
+import { pcFetchFolderPlaylistSongs, SERVER_URL } from '../api';
 
 const fmt = (s) => {
   if (!s || s < 1) return '--:--';
@@ -12,9 +12,9 @@ const fmt = (s) => {
 };
 
 export default function FavoritesView() {
-  const { songs, folderPlaylists, favorites, playSong, toggleFavorite, currentSong, playShuffle, addToQueue, addManyToQueue } = useMusicStore(
+  const { songs, folderPlaylists, favorites, token, playSong, toggleFavorite, currentSong, playShuffle, addToQueue, addManyToQueue } = useMusicStore(
     state => ({
-      songs: state.songs, folderPlaylists: state.folderPlaylists, favorites: state.favorites,
+      songs: state.songs, folderPlaylists: state.folderPlaylists, favorites: state.favorites, token: state.token,
       playSong: state.playSong, toggleFavorite: state.toggleFavorite, currentSong: state.currentSong,
       playShuffle: state.playShuffle, addToQueue: state.addToQueue, addManyToQueue: state.addManyToQueue,
     }),
@@ -22,23 +22,67 @@ export default function FavoritesView() {
   );
   const { downloadedSongIds } = useSettingsStore();
   const t = useT();
+  const [folderFavoriteSongs, setFolderFavoriteSongs] = useState([]);
+  const [loadingFolderFavorites, setLoadingFolderFavorites] = useState(false);
+  const resolvedFolderFavoriteIds = useRef(new Set());
 
-  // Un favorito puede ser una canción de la biblioteca principal (`songs`)
-  // o de una colección por carpeta (`folderPlaylists[].songs`) — antes
-  // sólo se buscaba en `songs`, así que cualquier favorito que sólo
-  // viviera dentro de una colección no aparecía nunca aquí aunque el
-  // corazón estuviera marcado. Se combinan ambas fuentes, sin duplicados.
-  const allSongsById = useMemo(() => {
-    const map = new Map(songs.map(s => [s.id, s]));
-    for (const playlist of folderPlaylists) {
-      for (const s of playlist.songs || []) {
-        if (!map.has(s.id)) map.set(s.id, s);
+  useEffect(() => {
+    let cancelled = false;
+    const knownIds = new Set(songs.map(song => String(song.id)));
+    resolvedFolderFavoriteIds.current.forEach(id => knownIds.add(id));
+    const wanted = new Set(favorites.map(String).filter(id => !knownIds.has(id)));
+    if (!wanted.size || !folderPlaylists.length || !token) return undefined;
+
+    const loadMissingFavorites = async () => {
+      setLoadingFolderFavorites(true);
+      try {
+        for (const playlist of folderPlaylists) {
+          let offset = 0;
+          let hasMore = true;
+          while (hasMore && wanted.size && !cancelled) {
+            const page = await pcFetchFolderPlaylistSongs(token, playlist.id, { offset, limit: 100 });
+            const pageSongs = page.songs || [];
+            const matches = pageSongs.filter(song => wanted.has(String(song.id)));
+            if (matches.length) {
+              matches.forEach(song => {
+                const id = String(song.id);
+                wanted.delete(id);
+                resolvedFolderFavoriteIds.current.add(id);
+              });
+              setFolderFavoriteSongs(current => {
+                const byId = new Map(current.map(song => [String(song.id), song]));
+                matches.forEach(song => byId.set(String(song.id), song));
+                return [...byId.values()];
+              });
+            }
+            const previousOffset = offset;
+            offset = page.nextOffset ?? offset + pageSongs.length;
+            hasMore = Boolean(page.hasMore) && offset > previousOffset;
+          }
+          if (!wanted.size || cancelled) break;
+        }
+      } catch {
+        if (!cancelled) console.warn('[Favoritos] No se pudieron resolver todos los favoritos de colecciones.');
+      } finally {
+        if (!cancelled) setLoadingFolderFavorites(false);
       }
-    }
-    return map;
-  }, [songs, folderPlaylists]);
+    };
 
-  const favSongs = favorites.map(id => allSongsById.get(id)).filter(Boolean);
+    loadMissingFavorites();
+    return () => { cancelled = true; };
+  }, [songs, folderPlaylists, favorites, token]);
+
+  // Folder playlists now load metadata only. Resolve favorites absent from
+  // the library using their paged song endpoints when this view opens.
+  const allSongsById = useMemo(() => {
+    const map = new Map(songs.map(s => [String(s.id), s]));
+    folderFavoriteSongs.forEach(song => {
+      if (!map.has(String(song.id))) map.set(String(song.id), song);
+    });
+    return map;
+  }, [songs, folderFavoriteSongs]);
+
+  const favSongs = favorites.map(id => allSongsById.get(String(id))).filter(Boolean);
   const [queuedId, setQueuedId] = useState(null);
 
   // Diagnóstico: si algún favorito no se ha podido resolver a una canción
@@ -50,7 +94,7 @@ export default function FavoritesView() {
   // de FavoritesView.jsx no es la que se está ejecutando de verdad
   // (falta recompilar la app o el archivo no se reemplazó del todo).
   if (favorites.length > 0 && favSongs.length < favorites.length) {
-    const missing = favorites.filter(id => !allSongsById.has(id));
+    const missing = favorites.filter(id => !allSongsById.has(String(id)));
     if (missing.length > 0) {
       console.warn('[Favoritos] IDs guardados como favoritos que no se encuentran en ninguna canción cargada:', missing);
     }
@@ -86,6 +130,9 @@ export default function FavoritesView() {
       </div>
 
       <div style={styles.list}>
+        {loadingFolderFavorites && favSongs.length < favorites.length && (
+          <p role="status" style={styles.sub}>{t('favorites.loading')}</p>
+        )}
         {favSongs.map((song, index) => {
           const isActive = currentSong?.id === song.id;
           const isDownloaded = downloadedSongIds.includes(String(song.id));
@@ -101,7 +148,7 @@ export default function FavoritesView() {
                 {isActive ? '▶' : index + 1}
               </span>
               {cover
-                ? <img src={cover} style={styles.cover} alt="" />
+                ? <img src={cover} style={styles.cover} alt="" loading="lazy" />
                 : <div style={styles.coverEmpty}>♪</div>
               }
               <div style={styles.meta}>

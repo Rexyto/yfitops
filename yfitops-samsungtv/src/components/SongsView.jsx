@@ -6,10 +6,29 @@ import { focusableProps } from '../tv/tvNavigation';
 import { useTvBack } from '../tv/backStack';
 import { fmtDuration as fmt } from '../tv/format';
 
+function SearchIcon({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" strokeWidth="1.8" />
+      <path d="m16 16 4.2 4.2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function AddToPlaylistIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4 6h12M4 10h12M4 14h7" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      <path d="M18 14v7m-3.5-3.5h7" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export default function SongsView() {
   const {
-    songs, fetchSongs, fetchListeners, playSong, toggleFavorite, favorites,
+    songs, recentPlays, fetchSongs, fetchListeners, playSong, toggleFavorite, favorites,
     currentSong, activeListeners, updateSong, uploadCover, addToQueue,
+    playlists, profile, updatePlaylist,
   } = useMusicStore();
   const t = useT();
   const [search, setSearch] = useState('');
@@ -20,9 +39,15 @@ export default function SongsView() {
   const [editAlbum, setEditAlbum] = useState('');
   const [saving, setSaving] = useState(false);
   const [queuedId, setQueuedId] = useState(null);
+  const [addingSong, setAddingSong] = useState(null);
+  const [addingToPlaylist, setAddingToPlaylist] = useState(false);
+  const editablePlaylists = playlists.filter(playlist =>
+    playlist.userId === profile?.id
+    || playlist.collaborators?.some(item => item.userId === profile?.id && item.permission === 'edit')
+  );
 
   // Cierra el modal de edición con la tecla Atrás del mando.
-  useTvBack(editSong ? () => setEditSong(null) : null);
+  useTvBack(editSong ? () => setEditSong(null) : addingSong ? () => setAddingSong(null) : null);
 
   useEffect(() => {
     fetchListeners();
@@ -33,9 +58,13 @@ export default function SongsView() {
   const filtered = search.trim()
     ? songs.filter(s =>
         s.title.toLowerCase().includes(search.toLowerCase()) ||
-        s.artist.toLowerCase().includes(search.toLowerCase())
+        s.artist.toLowerCase().includes(search.toLowerCase()) ||
+        (s.album || '').toLowerCase().includes(search.toLowerCase())
       )
     : songs;
+  const recentSongs = recentPlays
+    .map(play => songs.find(song => String(song.id) === String(play.id)))
+    .filter(Boolean);
 
   const handleSync = async () => {
     setSyncing(true);
@@ -48,6 +77,22 @@ export default function SongsView() {
     addToQueue(song);
     setQueuedId(song.id);
     setTimeout(() => setQueuedId(null), 900);
+  };
+
+  const handleAddToPlaylist = async playlist => {
+    if (!addingSong || addingToPlaylist) return;
+    const songIds = (playlist.songs || []).map(String);
+    if (songIds.includes(String(addingSong.id))) return;
+    setAddingToPlaylist(true);
+    try {
+      await updatePlaylist(playlist.id, { songs: [...songIds, String(addingSong.id)] });
+      setAddingSong(null);
+      window.alert(t('songs.addedToPlaylist', playlist.name));
+    } catch (error) {
+      window.alert(error.message || t('playlists.loadError'));
+    } finally {
+      setAddingToPlaylist(false);
+    }
   };
 
   const openEdit = (song, e) => {
@@ -77,7 +122,7 @@ export default function SongsView() {
       <div style={styles.header}>
         <div>
           <h1 style={styles.title}>{t('songs.title')}</h1>
-          <span style={styles.sub}>{t('songs.count', filtered.length)}</span>
+          {search.trim() ? <span style={styles.sub}>{t('songs.count', filtered.length)}</span> : null}
         </div>
         <div style={styles.headerRight}>
           {activeListeners > 0 && (
@@ -92,9 +137,35 @@ export default function SongsView() {
         </div>
       </div>
 
+      {recentSongs.length > 0 && (
+        <section style={{ padding: '0 28px 14px' }}>
+          <h2 style={{ color: 'var(--text-secondary)', fontSize: 16, margin: '0 0 8px' }}>{t('history.recent')}</h2>
+          <div style={{ display: 'flex', gap: 10, overflowX: 'auto' }}>
+            {recentSongs.map((song, index) => (
+              <button
+                key={`${song.id}-${index}`}
+                type="button"
+                {...focusableProps(() => playSong(song, recentSongs))}
+                style={styles.recentCard}
+              >
+                {song.coverUrl
+                  ? <img src={`${SERVER_URL}${song.coverUrl}`} style={styles.recentCover} alt="" loading="lazy" />
+                  : <div style={{ ...styles.recentCover, ...styles.recentCoverEmpty }}>♪</div>
+                }
+                <span style={styles.recentMeta}>
+                  <span style={styles.recentTitle}>{song.title}</span>
+                  <span style={styles.recentArtist}>{song.artist}</span>
+                </span>
+                <span style={styles.recentPlay}>▶</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Search */}
       <div style={styles.searchBox}>
-        <span style={styles.searchIcon}>🔍</span>
+        <span style={styles.searchIcon}><SearchIcon /></span>
         <input
           style={styles.searchInput}
           placeholder={t('songs.searchPlaceholder')}
@@ -108,7 +179,7 @@ export default function SongsView() {
 
       {/* Lista */}
       <div style={styles.list}>
-        {filtered.map((song, index) => {
+        {search.trim() && filtered.map((song, index) => {
           const isActive = currentSong?.id === song.id;
           const isFav = favorites.includes(song.id);
           const cover = song.coverUrl ? `${SERVER_URL}${song.coverUrl}` : null;
@@ -142,6 +213,12 @@ export default function SongsView() {
               >{justQueued ? '✓' : '+'}</button>
               <button
                 style={styles.iconBtn}
+                title={t('songs.addToPlaylist')}
+                aria-label={`${t('songs.addToPlaylist')}: ${song.title}`}
+                {...focusableProps(event => { event?.stopPropagation(); setAddingSong(song); })}
+              ><AddToPlaylistIcon /></button>
+              <button
+                style={styles.iconBtn}
                 onClick={e => openEdit(song, e)}
                 title={t('songs.edit')}
               >✎</button>
@@ -158,13 +235,14 @@ export default function SongsView() {
           );
         })}
 
-        {filtered.length === 0 && (
+        {search.trim() && filtered.length === 0 && (
           <div style={styles.empty}>
             <span style={{ fontSize: 60 }}>🎵</span>
             <p style={styles.emptyTitle}>{t('songs.empty')}</p>
             <p style={styles.emptySub}>{t('songs.emptyHint')}</p>
           </div>
         )}
+        {!search.trim() && <p style={styles.searchHint}>{t('songs.searchHint')}</p>}
       </div>
 
       {/* Modal editar */}
@@ -193,6 +271,36 @@ export default function SongsView() {
                 {saving ? t('songs.saving') : t('songs.save')}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {addingSong && (
+        <div style={styles.overlay} onClick={() => !addingToPlaylist && setAddingSong(null)}>
+          <div style={styles.playlistModal} onClick={event => event.stopPropagation()}>
+            <h2 style={styles.modalTitle}>{t('songs.choosePlaylist')}</h2>
+            <div style={styles.playlistChoices}>
+              {editablePlaylists.map(playlist => {
+                const alreadyAdded = (playlist.songs || []).some(id => String(id) === String(addingSong.id));
+                return (
+                  <button
+                    key={playlist.id}
+                    type="button"
+                    {...focusableProps(() => handleAddToPlaylist(playlist))}
+                    style={styles.playlistChoice}
+                    onClick={() => handleAddToPlaylist(playlist)}
+                    disabled={addingToPlaylist || alreadyAdded}
+                  >
+                    <span>{playlist.name}</span>
+                    <span style={{ color: alreadyAdded ? '#1ed760' : 'var(--text-dim)' }}>
+                      {alreadyAdded ? t('songs.alreadyInPlaylist') : '+'}
+                    </span>
+                  </button>
+                );
+              })}
+              {editablePlaylists.length === 0 && <p style={styles.emptySub}>{t('playlists.emptyOverall')}</p>}
+            </div>
+            <button type="button" {...focusableProps(() => setAddingSong(null))} style={styles.cancelBtn} onClick={() => setAddingSong(null)} disabled={addingToPlaylist}>{t('songs.cancel')}</button>
           </div>
         </div>
       )}
@@ -229,7 +337,14 @@ const styles = {
     margin: '0 36px 16px', padding: '0 18px',
     border: '1px solid var(--border-strong)',
   },
-  searchIcon: { fontSize: 18, marginRight: 12, flexShrink: 0 },
+  searchIcon: { display: 'flex', alignItems: 'center', marginRight: 12, flexShrink: 0, color: 'var(--text-dim)' },
+  recentCard: { position: 'relative', display: 'flex', flexDirection: 'column', background: 'var(--bg2)', color: 'var(--text-secondary)', border: '1px solid var(--border)', borderRadius: 12, padding: 0, textAlign: 'left', cursor: 'pointer', width: 184, overflow: 'hidden' },
+  recentCover: { width: '100%', height: 128, objectFit: 'cover' },
+  recentCoverEmpty: { display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg3)', color: 'var(--text-faint)', fontSize: 38 },
+  recentMeta: { display: 'flex', flexDirection: 'column', padding: '10px 42px 12px 12px', minWidth: 0 },
+  recentTitle: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 700, fontSize: 14, color: 'var(--text)' },
+  recentArtist: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 4, fontSize: 12, color: 'var(--text-dim)' },
+  recentPlay: { position: 'absolute', right: 12, bottom: 13, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 30, borderRadius: 16, background: '#1ed760', color: '#06120a', fontSize: 12 },
   searchInput: {
     flex: 1, background: 'none', border: 'none', outline: 'none',
     color: 'var(--text)', fontSize: 18, padding: '16px 0',
@@ -258,6 +373,7 @@ const styles = {
   empty: { display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: 100, gap: 12 },
   emptyTitle: { color: 'var(--text)', fontSize: 24, fontWeight: 700, margin: 0 },
   emptySub: { color: 'var(--text-dim)', fontSize: 17, margin: 0 },
+  searchHint: { color: 'var(--text-dim)', fontSize: 17, textAlign: 'center', margin: '48px 36px' },
   // Modal
   overlay: {
     position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.85)',
@@ -268,6 +384,13 @@ const styles = {
     padding: 36, width: 460, display: 'flex', flexDirection: 'column', gap: 16,
     border: '1px solid var(--border)',
   },
+  playlistModal: {
+    background: 'var(--bg2)', borderRadius: 24,
+    padding: 32, width: 520, maxHeight: '75vh', display: 'flex', flexDirection: 'column', gap: 14,
+    border: '1px solid var(--border)',
+  },
+  playlistChoices: { display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto' },
+  playlistChoice: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 14, padding: '16px 18px', background: 'var(--bg3)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 10, cursor: 'pointer', textAlign: 'left', fontSize: 18 },
   modalTitle: { color: 'var(--text)', fontSize: 24, fontWeight: 800, margin: 0, textAlign: 'center' },
   coverEditBtn: {
     alignSelf: 'center', position: 'relative',

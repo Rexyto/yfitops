@@ -13,12 +13,6 @@ const HomeIcon = () => (
   </svg>
 );
 
-const ShieldIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-  </svg>
-);
-
 const UsersIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
     <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
@@ -54,6 +48,12 @@ const CreditsIcon = () => (
   </svg>
 );
 
+const SpotifyIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm4.59 14.42a.75.75 0 0 1-1.03.24c-2.8-1.72-6.32-2.1-10.47-1.15a.75.75 0 1 1-.34-1.46c4.54-1.04 8.44-.59 11.6 1.34.35.22.46.68.24 1.03Zm1.47-3.27a.94.94 0 0 1-1.29.31c-3.2-1.97-8.08-2.54-11.87-1.39a.94.94 0 1 1-.55-1.8c4.33-1.32 9.7-.68 13.4 1.6.44.27.58.84.31 1.28Zm.13-3.4c-3.84-2.28-10.17-2.49-13.84-1.37a1.13 1.13 0 1 1-.66-2.16c4.21-1.28 11.2-1.03 15.62 1.59a1.13 1.13 0 0 1-1.12 1.94Z"/>
+  </svg>
+);
+
 const LogoutIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
     <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4m7 14l5-5-5-5m5 5H9"/>
@@ -81,9 +81,9 @@ export default function Layout({
 
   const nav = [
     { path: '/home', label: 'Inicio', icon: HomeIcon },
-    { path: '/panel-admin', label: 'Panel admin', icon: ShieldIcon, admin: true },
+    { path: '/spotify', label: 'Vincular Spotify', icon: SpotifyIcon },
     { path: '/stats', label: 'Mis stats', icon: StatsIcon },
-    { path: '/version', label: 'Version', icon: VersionIcon },
+    { path: '/version', label: 'Descargas', icon: VersionIcon },
     { path: '/credits', label: 'Créditos', icon: CreditsIcon }
   ];
 
@@ -102,9 +102,7 @@ export default function Layout({
         </div>
 
         <nav className="sidebar-nav">
-          {nav
-            .filter(i => !i.admin || user.role === 'superadmin')
-            .map(item => {
+          {nav.map(item => {
               const Icon = item.icon;
               return (
                 <Link
@@ -118,8 +116,15 @@ export default function Layout({
                   {item.label}
                 </Link>
               );
-            })}
+          })}
 
+          <div className="sidebar-account">
+            <span className="sidebar-account-avatar" aria-hidden="true">{user.username.slice(0, 1).toLocaleUpperCase()}</span>
+            <span className="sidebar-account-copy">
+              <strong>{user.username}</strong>
+              <small>{user.role === 'superadmin' ? 'Administrador' : 'Cuenta personal'}</small>
+            </span>
+          </div>
           <button
             className="nav-btn logout"
             onClick={() => {

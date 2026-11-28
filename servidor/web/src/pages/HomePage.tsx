@@ -1,155 +1,131 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 
 interface HomePageProps {
   user: { username: string; role: 'superadmin' | 'user' };
 }
 
-interface ServerStatus {
-  songs: number;
-  playlists: number;
-  users: number;
-  activeListeners: number;
-  status: string;
+interface PersonalStats {
+  totalHours: number;
+  totalSongsPlayed: number;
+  currentStreak: number;
+  mostPlayedArtist: { name: string; playCount: number } | null;
+  mostPlayedGenre: { name: string; playCount: number } | null;
 }
 
-const ShieldIcon = () => (
-  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-  </svg>
-);
-
-const MusicIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-    <path d="M9 18v-7m6 7v-7m0-2l-9-2V4m9 0l9 2v10c0 5.523-4.477 10-10 10s-10-4.477-10-10v-10"/>
-  </svg>
-);
+const destinations = [
+  { to: '/stats', icon: '↗', label: 'Mis estadísticas', detail: 'Tu actividad, tus artistas y géneros favoritos.' },
+  { to: '/achievements', icon: '✳', label: 'Logros', detail: 'Descubre lo que has conseguido escuchando.' },
+  { to: '/spotify', icon: '◉', label: 'Spotify', detail: 'Vincula tu cuenta e importa playlists.' },
+  { to: '/version', icon: '↓', label: 'Aplicaciones', detail: 'Descarga YFitops para móvil o escritorio.' },
+];
 
 export default function HomePage({ user }: HomePageProps) {
-  const isAdmin = user.role === 'superadmin';
-  const [status, setStatus] = useState<ServerStatus | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [stats, setStats] = useState<PersonalStats | null>(null);
+  const [statsError, setStatsError] = useState(false);
 
   useEffect(() => {
-    const fetchStatus = async () => {
-      try {
-        const res = await fetch('/api/status');
-        if (res.ok) {
-          setStatus(await res.json());
-        }
-      } catch (error) {
-        console.error('Error fetching status:', error);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchStatus();
-    const interval = setInterval(fetchStatus, 10000);
-    return () => clearInterval(interval);
+    let active = true;
+    fetch('/web/stats/me', { credentials: 'include' })
+      .then(response => {
+        if (!response.ok) throw new Error('No se pudieron cargar tus estadísticas');
+        return response.json();
+      })
+      .then(data => {
+        if (active) setStats(data);
+      })
+      .catch(() => {
+        if (active) setStatsError(true);
+      });
+    return () => { active = false; };
   }, []);
 
   return (
-    <div className="page">
-      <div className="welcome-banner">
-        <div className="welcome-name">Hola, {user.username} 👋</div>
-        <div className="welcome-role">
-          <span className={`badge ${isAdmin ? 'badge-green' : 'badge-gray'}`}>
-            {isAdmin && <ShieldIcon />}
-            {isAdmin ? 'Administrador' : 'Usuario'}
-          </span>
-          <span style={{ marginLeft: 'auto', fontSize: '0.75rem', color: 'var(--text-3)' }}>
-            YFitops v2.0.0
-          </span>
+    <div className="page home-page">
+      <section className="home-hero">
+        <div className="home-hero-copy">
+          <span className="home-eyebrow">TU ESPACIO PERSONAL</span>
+          <h1>Qué gusto verte,<br /><span>{user.username}</span></h1>
+          <p>Tu música, tus descubrimientos y todo lo que has escuchado, reunido en un solo lugar.</p>
+          <Link className="home-primary-link" to="/stats">
+            Ver mis estadísticas <span aria-hidden="true">→</span>
+          </Link>
         </div>
-      </div>
+        <div className="home-hero-art" aria-hidden="true">
+          <div className="home-record">
+            <div className="home-record-label">Y</div>
+          </div>
+          <span className="home-art-note home-art-note-one">♪</span>
+          <span className="home-art-note home-art-note-two">♫</span>
+        </div>
+      </section>
 
-      {isAdmin && !loading && status && (
-        <div className="stat-grid">
-          <div className="stat-card">
-            <div className="stat-label">Canciones</div>
-            <div className="stat-value">{status.songs}</div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-label">Playlists</div>
-            <div className="stat-value">{status.playlists}</div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-label">Usuarios</div>
-            <div className="stat-value">{status.users}</div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-label">Escuchando ahora</div>
-            <div className="stat-value" style={{ color: status.activeListeners > 0 ? 'var(--accent)' : 'var(--text-3)' }}>
-              {status.activeListeners}
+      <section className="home-overview" aria-label="Resumen de escucha">
+        <article className="home-overview-card">
+          <span>Tiempo de escucha</span>
+          <strong>{stats ? `${stats.totalHours.toLocaleString('es')} h` : '—'}</strong>
+          <small>En toda tu cuenta</small>
+        </article>
+        <article className="home-overview-card">
+          <span>Canciones reproducidas</span>
+          <strong>{stats ? stats.totalSongsPlayed.toLocaleString('es') : '—'}</strong>
+          <small>Desde que empezaste</small>
+        </article>
+        <article className="home-overview-card">
+          <span>Racha actual</span>
+          <strong>{stats ? `${stats.currentStreak} días` : '—'}</strong>
+          <small>Escuchando música</small>
+        </article>
+      </section>
+      {statsError && <p className="home-stats-note" role="status">No se pudo actualizar el resumen. Puedes volver a intentarlo en Mis estadísticas.</p>}
+
+      <section className="home-discoveries" aria-label="Tus descubrimientos">
+        <div>
+          <span className="home-section-kicker">TU HISTORIAL</span>
+          <h2>Lo que más te acompaña</h2>
+        </div>
+        <div className="home-discovery-grid">
+          <article>
+            <span className="home-discovery-icon" aria-hidden="true">✦</span>
+            <div>
+              <small>ARTISTA MÁS ESCUCHADO</small>
+              <strong>{stats?.mostPlayedArtist?.name || 'Aún por descubrir'}</strong>
             </div>
+            <span className="home-discovery-count">{stats?.mostPlayedArtist?.playCount ?? 0}</span>
+          </article>
+          <article>
+            <span className="home-discovery-icon home-discovery-icon-warm" aria-hidden="true">◈</span>
+            <div>
+              <small>GÉNERO MÁS ESCUCHADO</small>
+              <strong>{stats?.mostPlayedGenre?.name || 'Aún por descubrir'}</strong>
+            </div>
+            <span className="home-discovery-count">{stats?.mostPlayedGenre?.playCount ?? 0}</span>
+          </article>
+        </div>
+        <Link className="home-text-link" to="/stats">Explorar todas mis estadísticas <span aria-hidden="true">→</span></Link>
+      </section>
+
+      <section className="home-shortcuts">
+        <div className="home-shortcuts-heading">
+          <div>
+            <span className="home-section-kicker">A TU MANERA</span>
+            <h2>Accesos rápidos</h2>
           </div>
+          <span className="home-account-role">{user.role === 'superadmin' ? 'Cuenta administradora' : 'Tu cuenta YFitops'}</span>
         </div>
-      )}
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '1rem', marginTop: '1.5rem' }}>
-        <div className="card">
-          <div className="card-title">App Móvil</div>
-          <p style={{ fontSize: '0.875rem', color: 'var(--text-2)', lineHeight: 1.6, marginBottom: '0.75rem' }}>
-            Disponible en Android con todas las funciones de reproducción, favoritos y playlists.
-          </p>
-          <div style={{ fontSize: '0.8rem', color: 'var(--text-3)' }}>v2.0.0 - Última actualización</div>
+        <div className="home-destinations">
+          {destinations.map(destination => (
+            <Link to={destination.to} key={destination.to}>
+              <span className="home-destination-icon" aria-hidden="true">{destination.icon}</span>
+              <span className="home-destination-copy">
+                <strong>{destination.label}</strong>
+                <small>{destination.detail}</small>
+              </span>
+              <span className="home-destination-arrow" aria-hidden="true">↗</span>
+            </Link>
+          ))}
         </div>
-
-        <div className="card">
-          <div className="card-title">App PC</div>
-          <p style={{ fontSize: '0.875rem', color: 'var(--text-2)', lineHeight: 1.6, marginBottom: '0.75rem' }}>
-            Nueva aplicación de escritorio para una experiencia de reproducción mejorada en tu computadora.
-          </p>
-          <div style={{ fontSize: '0.8rem', color: 'var(--text-3)' }}>v1.0.0 - Nuevo</div>
-        </div>
-
-        <div className="card">
-          <div className="card-title">Panel Web</div>
-          <p style={{ fontSize: '0.875rem', color: 'var(--text-2)', lineHeight: 1.6, marginBottom: '0.75rem' }}>
-            {isAdmin
-              ? 'Acceso total a gestión de usuarios, versiones y estadísticas del servidor.'
-              : 'Visualiza estadísticas y gestiona tu perfil desde el navegador.'}
-          </p>
-          <div style={{ fontSize: '0.8rem', color: 'var(--text-3)' }}>Acceso integrado</div>
-        </div>
-      </div>
-
-      {isAdmin && (
-        <div style={{ marginTop: '2rem' }}>
-          <div className="page-subtitle" style={{ marginBottom: '1rem' }}>Panel administrativo</div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '1rem' }}>
-            <div className="card" style={{ borderLeft: '3px solid var(--accent)' }}>
-              <div className="card-title">Gestión de usuarios</div>
-              <p style={{ fontSize: '0.875rem', color: 'var(--text-2)', marginBottom: '0.75rem' }}>
-                Crea, edita y elimina usuarios del sistema.
-              </p>
-              <a href="/users" style={{ color: 'var(--accent)', textDecoration: 'none', fontSize: '0.85rem', fontWeight: '600' }}>
-                Ir a usuarios →
-              </a>
-            </div>
-
-            <div className="card" style={{ borderLeft: '3px solid var(--accent)' }}>
-              <div className="card-title">Actualizar versiones</div>
-              <p style={{ fontSize: '0.875rem', color: 'var(--text-2)', marginBottom: '0.75rem' }}>
-                Configura versiones de apps y notas de actualización.
-              </p>
-              <a href="/version" style={{ color: 'var(--accent)', textDecoration: 'none', fontSize: '0.85rem', fontWeight: '600' }}>
-                Ir a versiones →
-              </a>
-            </div>
-
-            <div className="card" style={{ borderLeft: '3px solid var(--accent)' }}>
-              <div className="card-title">Estadísticas</div>
-              <p style={{ fontSize: '0.875rem', color: 'var(--text-2)', marginBottom: '0.75rem' }}>
-                Analiza escuchas, latencia y actividad del servidor.
-              </p>
-              <a href="/stats" style={{ color: 'var(--accent)', textDecoration: 'none', fontSize: '0.85rem', fontWeight: '600' }}>
-                Ver estadísticas →
-              </a>
-            </div>
-          </div>
-        </div>
-      )}
+      </section>
     </div>
   );
 }

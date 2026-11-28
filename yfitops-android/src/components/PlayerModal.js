@@ -1,8 +1,7 @@
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, Image, Alert, StatusBar, TouchableOpacity, ScrollView, useWindowDimensions, PanResponder } from 'react-native';
+import { View, Text, StyleSheet, Image, StatusBar, TouchableOpacity, ScrollView, useWindowDimensions, PanResponder } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import * as ImagePicker from 'expo-image-picker';
 import Icon from './Icon';
 import QueueView from './QueueView';
 import { MusicContext, usePlaybackProgress } from '../context/MusicContext';
@@ -64,7 +63,7 @@ function SeekBar({ position, duration, onSeek, onSeekingChange, onPreviewChange,
 }
 
 export default function PlayerModal({ onClose }) {
-  const { currentSong, isPlaying, isLooping, pauseSong, resumeSong, playNext, playPrevious, seekTo, toggleLoop, toggleFavorite, favorites, uploadCover, SERVER_URL, queue } = useContext(MusicContext);
+  const { currentSong, isPlaying, isPlaybackPending, isLooping, pauseSong, resumeSong, playNext, playPrevious, seekTo, toggleLoop, toggleFavorite, favorites, SERVER_URL, queue } = useContext(MusicContext);
   const { position, duration } = usePlaybackProgress();
   const { colors } = useTheme();
   const t = useT();
@@ -75,6 +74,7 @@ export default function PlayerModal({ onClose }) {
   const [isSeeking, setIsSeeking] = useState(false);
   const [previewPosition, setPreviewPosition] = useState(position);
   const isSeekingRef = useRef(false);
+  const playbackActive = isPlaying || isPlaybackPending;
 
   useEffect(() => {
     if (!isSeekingRef.current) setPreviewPosition(position);
@@ -93,16 +93,6 @@ export default function PlayerModal({ onClose }) {
   const coverSize = Math.min(width - 48, Math.max(190, height * 0.4));
   const displayedPosition = isSeeking ? previewPosition : position;
   const queueCount = queue.length;
-
-  const handleChangeCover = async () => {
-    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (status !== 'granted') { Alert.alert(t('song.noPermission')); return; }
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ImagePicker.MediaTypeOptions.Images, allowsEditing: true, aspect: [1, 1], quality: 0.8 });
-    if (!result.canceled && result.assets[0]) {
-      try { await uploadCover(currentSong.id, result.assets[0].uri); }
-      catch { Alert.alert(t('login.errorTitle'), t('song.uploadError')); }
-    }
-  };
 
   return (
     <LinearGradient colors={[colors.bg3, colors.bg1, colors.bg0]} style={styles.container}>
@@ -136,9 +126,6 @@ export default function PlayerModal({ onClose }) {
                     <Icon name="musical-notes" size={72} color={colors.borderStrong} />
                   </View>
               }
-              <TouchableOpacity style={styles.editCover} onPress={handleChangeCover} accessibilityRole="button" accessibilityLabel={t('player.changeCover')}>
-                <Icon name="camera" size={18} color="#fff" />
-              </TouchableOpacity>
             </View>
           </View>
 
@@ -178,8 +165,8 @@ export default function PlayerModal({ onClose }) {
             <TouchableOpacity onPress={playPrevious} style={styles.skipBtn} accessibilityRole="button" accessibilityLabel={t('player.previous')}>
               <Icon name="play-skip-back" size={32} color={colors.text} />
             </TouchableOpacity>
-            <TouchableOpacity onPress={isPlaying ? pauseSong : resumeSong} style={styles.playBtn} accessibilityRole="button" accessibilityLabel={isPlaying ? t('player.pause') : t('player.play')}>
-              <Icon name={isPlaying ? 'pause' : 'play'} size={32} color="#000" />
+            <TouchableOpacity onPress={playbackActive ? pauseSong : resumeSong} style={styles.playBtn} accessibilityRole="button" accessibilityLabel={playbackActive ? t('player.pause') : t('player.play')}>
+              <Icon name={playbackActive ? 'pause' : 'play'} size={32} color="#000" />
             </TouchableOpacity>
             <TouchableOpacity onPress={playNext} style={styles.skipBtn} accessibilityRole="button" accessibilityLabel={t('player.next')}>
               <Icon name="play-skip-forward" size={32} color={colors.text} />
@@ -209,7 +196,6 @@ const makeStyles = (c) => StyleSheet.create({
   coverWrap: { borderRadius: 10, overflow: 'hidden', backgroundColor: c.bg2, elevation: 16, shadowColor: '#000', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.35, shadowRadius: 18, position: 'relative' },
   cover: { width: '100%', height: '100%' },
   coverEmpty: { justifyContent: 'center', alignItems: 'center' },
-  editCover: { position: 'absolute', bottom: 12, right: 12, backgroundColor: 'rgba(0,0,0,0.65)', width: 38, height: 38, borderRadius: 19, justifyContent: 'center', alignItems: 'center' },
   infoRow: { flexDirection: 'row', alignItems: 'center', minHeight: 60, gap: 12 },
   songInfo: { flex: 1, minWidth: 0 },
   songTitle: { fontSize: 21, fontWeight: '800', color: c.text, marginBottom: 4 },

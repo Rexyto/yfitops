@@ -17,6 +17,8 @@ import ApiKeysPage from './pages/ApiKeysPage';
 import AchievementsPage from './pages/AchievementsPage';
 import CreditsPage from './pages/CreditsPage';
 import AdminPanelPage from './pages/AdminPanelPage';
+import StatusPage from './pages/StatusPage';
+import SpotifyPage from './pages/SpotifyPage';
 
 interface User {
   username: string;
@@ -111,18 +113,19 @@ export default function App() {
           path="/login"
           element={
             user ? (
-              <Navigate to={user.role === 'superadmin' ? '/panel-admin' : '/home'} replace />
+              <Navigate to="/home" replace />
             ) : (
               <LoginPage onLogin={setUser} />
             )
           }
         />
 
-        <Route path="/panel-admin" element={<AdminPanelPage user={user} onLogin={setUser} onLogout={logout} />} />
+        <Route path="/panel-admin/:section?" element={<AdminPanelPage user={user} onLogin={setUser} onLogout={logout} />} />
 
         {/*  PÁGINAS PÚBLICAS */}
         <Route element={<PublicLayout />}>
           <Route path="/" element={<LandingPage />} />
+          <Route path="/status" element={<StatusPage />} />
           <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/terms" element={<TermsPage />} />
           <Route path="*" element={<NotFoundPage />} />
@@ -144,6 +147,7 @@ export default function App() {
           <Route path="/achievements" element={<AchievementsPage user={user!} />} />
           <Route path="/api-keys" element={<AdminOnlyRoute user={user}><ApiKeysPage user={user!} /></AdminOnlyRoute>} />
           <Route path="/credits" element={<CreditsPage user={user!} />} />
+          <Route path="/spotify" element={<SpotifyPage />} />
 
         </Route>
 

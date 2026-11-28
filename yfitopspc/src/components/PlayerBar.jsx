@@ -43,12 +43,32 @@ export default function PlayerBar() {
   const {
     currentSong, isPlaying, position, duration,
     pauseSong, resumeSong, playNext, playPrevious,
-    volume, setVolume, queue,
+    volume, setVolume, queue, remotePlayback, playbackControlError, requestRemotePlaybackControl, transferPlaybackHere,
   } = useMusicStore();
   const [modalOpen, setModalOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
+  const [controlError, setControlError] = useState('');
   const t = useT();
 
+  if (remotePlayback) {
+    const remoteSong = remotePlayback.song;
+    const requestControl = action => {
+      const request = action === 'transfer' ? transferPlaybackHere : requestRemotePlaybackControl;
+      request(action === 'transfer' ? undefined : action).catch(error => setControlError(error.message));
+    };
+    return (
+      <RemotePlaybackBar
+        session={remotePlayback}
+        song={remoteSong}
+        onToggle={() => requestControl(remotePlayback.isPlaying ? 'pause' : 'play')}
+        onPrevious={() => requestControl('previous')}
+        onNext={() => requestControl('next')}
+        onTransfer={() => requestControl('transfer')}
+        error={controlError || playbackControlError}
+        t={t}
+      />
+    );
+  }
   if (!currentSong) return null;
 
   const progress = duration > 0 ? (position / duration) * 100 : 0;
@@ -56,7 +76,7 @@ export default function PlayerBar() {
 
   return (
     <>
-      <div style={styles.bar}>
+      <div className="spotify-player-bar" style={styles.bar}>
         <div style={styles.progressTrack}>
           <div style={{ ...styles.progressFill, width: `${progress}%` }} />
         </div>
@@ -86,16 +106,16 @@ export default function PlayerBar() {
 
           {/* Controls */}
           <div style={styles.controls}>
-            <button style={styles.btn} onClick={playPrevious}>
+            <button className="player-control-button" style={styles.btn} onClick={playPrevious}>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
             </button>
-            <button style={styles.playBtn} onClick={isPlaying ? pauseSong : resumeSong}>
+            <button className="player-play-button" style={styles.playBtn} onClick={isPlaying ? pauseSong : resumeSong}>
               {isPlaying
                 ? <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
                 : <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
               }
             </button>
-            <button style={styles.btn} onClick={playNext}>
+            <button className="player-control-button" style={styles.btn} onClick={playNext}>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zm2.5-6 5.5 3.9V8.1L8.5 12zM16 6h2v12h-2z"/></svg>
             </button>
           </div>
@@ -104,6 +124,7 @@ export default function PlayerBar() {
           <div style={styles.right}>
             <button
               style={{ ...styles.queueBtn, ...(queueOpen ? styles.queueBtnActive : {}) }}
+              className="player-queue-button"
               onClick={() => setQueueOpen(v => !v)}
               title={t('player.queue')}
             >
@@ -113,6 +134,7 @@ export default function PlayerBar() {
 
             <div style={styles.volWrap}>
               <button
+                className="player-control-button"
                 style={styles.volBtn}
                 onClick={() => setVolume(volume === 0 ? 0.7 : 0)}
                 title={t('player.mute')}
@@ -150,6 +172,34 @@ export default function PlayerBar() {
         .vol-range::-moz-range-track { background: transparent; height: 4px; }
       `}</style>
     </>
+  );
+}
+
+function RemotePlaybackBar({ session, song, onToggle, onPrevious, onNext, onTransfer, error, t }) {
+  const cover = song?.coverUrl ? `${SERVER_URL}${song.coverUrl}` : null;
+  const device = session.deviceType === 'pc' ? t('player.device.pc') : t('player.device.mobile');
+  return (
+    <div className="remote-playback-bar" role="status">
+      <div className="remote-playback-track">
+        {cover ? <img src={cover} alt="" /> : <span aria-hidden="true">♫</span>}
+        <div>
+          <strong>{song?.title || t('player.remoteUnknownSong')}</strong>
+          <small>{song?.artist || ''}</small>
+        </div>
+      </div>
+      <span className="remote-playback-device">{t('player.playingOnDevice', device)}</span>
+      <div className="remote-playback-actions">
+        <button type="button" aria-label={t('player.previous')} title={t('player.previous')} onClick={onPrevious}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" /></svg>
+        </button>
+        <button type="button" onClick={onToggle}>{session.isPlaying ? t('player.pause') : t('player.play')}</button>
+        <button type="button" aria-label={t('player.next')} title={t('player.next')} onClick={onNext}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 18l8.5-6L6 6v12zm2.5-6 5.5 3.9V8.1L8.5 12zM16 6h2v12h-2z" /></svg>
+        </button>
+        <button type="button" onClick={onTransfer}>{t('player.transferHere')}</button>
+      </div>
+      {error && <span className="remote-playback-error" role="alert">{error}</span>}
+    </div>
   );
 }
 

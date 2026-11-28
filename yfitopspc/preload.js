@@ -1,6 +1,17 @@
 const { contextBridge, ipcRenderer } = require('electron');
+let pendingDeepLink = null;
+const deepLinkListeners = new Set();
+
+ipcRenderer.on('deep-link', (_, url) => {
+  if (!deepLinkListeners.size) {
+    pendingDeepLink = url;
+    return;
+  }
+  deepLinkListeners.forEach(listener => listener(url));
+});
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  platform: process.platform,
   // Ventana
   minimize:  () => ipcRenderer.invoke('window-minimize'),
   maximize:  () => ipcRenderer.invoke('window-maximize'),
@@ -11,6 +22,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   clearSession: ()               => ipcRenderer.invoke('clear-session'),
   getAppVersion: ()              => ipcRenderer.invoke('get-app-version'),
   openExternal: (url)            => ipcRenderer.invoke('open-external', url),
+  writeClipboardText: text       => ipcRenderer.invoke('clipboard-write-text', text),
+  downloadInstallUpdate: (url, sha256) => ipcRenderer.invoke('download-install-update', url, sha256),
+  cancelUpdateDownload: () => ipcRenderer.invoke('cancel-update-download'),
+  onUpdateDownloadProgress: callback => {
+    const listener = (_, progress) => callback(progress);
+    ipcRenderer.on('update-download-progress', listener);
+    return () => ipcRenderer.removeListener('update-download-progress', listener);
+  },
+  onDeepLink: callback => {
+    deepLinkListeners.add(callback);
+    if (pendingDeepLink) {
+      callback(pendingDeepLink);
+      pendingDeepLink = null;
+    }
+    return () => deepLinkListeners.delete(callback);
+  },
   // Discord Rich Presence
   discordUpdate: (payload)       => ipcRenderer.invoke('discord-now-playing', payload),
   discordClear:  ()               => ipcRenderer.invoke('discord-clear-presence'),

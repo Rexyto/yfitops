@@ -1,8 +1,10 @@
 import { create } from 'zustand';
 import {
   pcFetchSongs, pcFetchFavorites, pcToggleFavorite,
-  pcFetchPlaylists, pcFetchFolderPlaylists, pcUpdateSong,
-  pcUploadCover, pcFetchListeners, pcHeartbeat, SERVER_URL,
+  pcFetchPlaylists, pcFetchFolderPlaylists, pcFetchRecentHistory, pcFetchProfile, pcUpdateSong,
+  pcCreatePlaylist, pcUpdatePlaylist, pcDeletePlaylist, pcSharePlaylist,
+  pcAddPlaylistCollaborator, pcCreateCollaboratorInvite, pcRemovePlaylistCollaborator, pcUploadPlaylistCover,
+  pcUploadCover, pcFetchListeners, pcHeartbeat, pcFetchRadioSong, SERVER_URL, pcReportPlaybackStart,
 } from '../api';
 
 function shuffle(arr) {
@@ -17,6 +19,19 @@ function shuffle(arr) {
 let _audio = null;
 let _heartbeatInterval = null;  // intervalo del heartbeat
 let _heartbeatStart = null;     // timestamp del último heartbeat, para calcular elapsedMs
+let _playlistRefreshInterval = null;
+let _radioSession = 0;
+let _radioPrefetch = null;
+
+function prefetchRadioSong(token, excludeSongId, session) {
+  const record = {
+    session,
+    excludeSongId: String(excludeSongId),
+    promise: pcFetchRadioSong(token, excludeSongId),
+  };
+  record.promise.catch(() => {});
+  _radioPrefetch = record;
+}
 
 // ── Heartbeat ────────────────────────────────────────────────
 // Llama al servidor cada 30s mientras hay canción reproduciéndose.
@@ -54,6 +69,20 @@ function stopHeartbeat() {
   _heartbeatStart = null;
 }
 
+function startPlaylistRefresh(getState) {
+  if (_playlistRefreshInterval) clearInterval(_playlistRefreshInterval);
+  _playlistRefreshInterval = setInterval(async () => {
+    const { token } = getState();
+    if (!token) return;
+    try {
+      const playlists = await pcFetchPlaylists(token);
+      useMusicStore.setState({ playlists });
+    } catch (error) {
+      console.warn('No se pudieron sincronizar las playlists colaborativas:', error.message);
+    }
+  }, 15000);
+}
+
 // Envía un heartbeat inmediato (al cambiar canción o estado play/pause)
 async function sendHeartbeatNow(token, songId, isPlaying, elapsedMs = 0) {
   if (!token) return;
@@ -61,6 +90,9 @@ async function sendHeartbeatNow(token, songId, isPlaying, elapsedMs = 0) {
     const data = await pcHeartbeat(token, { songId, isPlaying, elapsedMs });
     if (typeof data.activeListeners === 'number') {
       useMusicStore.setState({ activeListeners: data.activeListeners });
+    }
+    if (isPlaying && songId) {
+      useMusicStore.setState({ recentPlays: await pcFetchRecentHistory(token) });
     }
   } catch {}
 }
@@ -71,6 +103,8 @@ const useMusicStore = create((set, get) => ({
   songs: [],
   favorites: [],
   playlists: [],
+  recentPlays: [],
+  profile: null,
   folderPlaylists: [],
   activeListeners: 0,
   currentSong: null,
@@ -82,6 +116,9 @@ const useMusicStore = create((set, get) => ({
   currentIndex: 0,
   volume: 1,
   queue: [], // ── Cola de reproducción (independiente de currentPlaylist) ──
+  isRadioActive: false,
+  radioLoading: false,
+  radioError: null,
 
   login: async (token, username) => {
     const cleanToken = typeof token === 'string' ? token.trim() : '';
@@ -93,35 +130,88 @@ const useMusicStore = create((set, get) => ({
     await get().fetchAll(cleanToken);
     // Arrancar heartbeat al iniciar sesión
     startHeartbeat(get);
+    startPlaylistRefresh(get);
   },
 
   logout: () => {
+    _radioSession += 1;
+    _radioPrefetch = null;
     stopHeartbeat();
+    if (_playlistRefreshInterval) clearInterval(_playlistRefreshInterval);
+    _playlistRefreshInterval = null;
     get().stopAudio();
     window.electronAPI?.clearSession();
     set({
       token: null, username: null,
-      songs: [], favorites: [], playlists: [], folderPlaylists: [],
+      songs: [], favorites: [], playlists: [], folderPlaylists: [], recentPlays: [], profile: null,
       currentSong: null, isPlaying: false, position: 0, duration: 0,
       queue: [],
+      isRadioActive: false, radioLoading: false, radioError: null,
     });
   },
 
   fetchAll: async (token) => {
     const t = token || get().token;
     if (!t) return;
-    const [songs, favorites, playlists, folderPlaylists] = await Promise.all([
+    const [songs, favorites, playlists, folderPlaylists, recentPlays, profile] = await Promise.all([
       pcFetchSongs(t),
       pcFetchFavorites(t),
       pcFetchPlaylists(t),
       pcFetchFolderPlaylists(t),
+      pcFetchRecentHistory(t),
+      pcFetchProfile(t),
     ]);
-    set({ songs, favorites, playlists, folderPlaylists });
+    set({ songs, favorites, playlists, folderPlaylists, recentPlays, profile });
   },
 
   fetchSongs: async () => {
     const songs = await pcFetchSongs(get().token);
     set({ songs });
+  },
+
+  createPlaylist: async (name, visibility = 'private') => {
+    const playlist = await pcCreatePlaylist(get().token, name, [], '#1DB954', visibility);
+    set(state => ({ playlists: [playlist, ...state.playlists] }));
+    return playlist;
+  },
+
+  updatePlaylist: async (playlistId, updates) => {
+    const playlist = await pcUpdatePlaylist(get().token, playlistId, updates);
+    if (!playlist?.id) throw new Error(playlist?.error || 'No se pudo actualizar la playlist');
+    set(state => ({ playlists: state.playlists.map(item => item.id === playlistId ? playlist : item) }));
+    return playlist;
+  },
+
+  deletePlaylist: async (playlistId) => {
+    await pcDeletePlaylist(get().token, playlistId);
+    set(state => ({ playlists: state.playlists.filter(item => item.id !== playlistId) }));
+  },
+
+  sharePlaylist: (playlistId) => pcSharePlaylist(get().token, playlistId),
+  createCollaboratorInvite: (playlistId, permission) => pcCreateCollaboratorInvite(get().token, playlistId, permission),
+
+  addPlaylistCollaborator: async (playlistId, username, permission) => {
+    const collaborators = await pcAddPlaylistCollaborator(get().token, playlistId, username, permission);
+    set(state => ({
+      playlists: state.playlists.map(item => item.id === playlistId ? { ...item, collaborators } : item),
+    }));
+    return collaborators;
+  },
+
+  removePlaylistCollaborator: async (playlistId, username) => {
+    const collaborators = await pcRemovePlaylistCollaborator(get().token, playlistId, username);
+    set(state => ({
+      playlists: state.playlists.map(item => item.id === playlistId ? { ...item, collaborators } : item),
+    }));
+    return collaborators;
+  },
+
+  uploadPlaylistCover: async (playlistId, file) => {
+    const result = await pcUploadPlaylistCover(get().token, playlistId, file);
+    set(state => ({
+      playlists: state.playlists.map(item => item.id === playlistId ? { ...item, coverUrl: result.coverUrl } : item),
+    }));
+    return result;
   },
 
   fetchListeners: async () => {
@@ -155,8 +245,14 @@ const useMusicStore = create((set, get) => ({
     set({ isPlaying: false, position: 0 });
   },
 
-  playSong: async (song, playlist = []) => {
+  playSong: async (song, playlist = [], { fromRadio = false } = {}) => {
+    if (!fromRadio && get().isRadioActive) {
+      _radioSession += 1;
+      _radioPrefetch = null;
+      set({ isRadioActive: false, radioLoading: false, radioError: null });
+    }
     const { token } = get();
+    const playbackRequestedAt = performance.now();
 
     // Calcular tiempo escuchado antes de cambiar de canción
     const elapsedMs = _heartbeatStart ? Date.now() - _heartbeatStart : 0;
@@ -171,12 +267,27 @@ const useMusicStore = create((set, get) => ({
     // streaming desde el servidor (no hay copia local descargada aquí).
     _audio = new Audio(`${SERVER_URL}${song.url}`);
     _audio.volume = get().volume;
+    let startupRecorded = false;
 
     _audio.addEventListener('timeupdate',     () => set({ position: _audio.currentTime * 1000 }));
     _audio.addEventListener('loadedmetadata', () => set({ duration: _audio.duration * 1000 }));
+    _audio.addEventListener('playing', () => {
+      if (startupRecorded) return;
+      startupRecorded = true;
+      pcReportPlaybackStart(get().token, Math.round(performance.now() - playbackRequestedAt), 'tv')
+        .catch(error => console.warn('No se pudo registrar el tiempo de inicio de reproducción:', error.message));
+    });
     _audio.addEventListener('ended', () => {
+      if (get().isRadioActive) {
+        get().playRadioNext();
+        return;
+      }
       const { isLooping } = get();
       if (isLooping) { _audio.currentTime = 0; _audio.play(); return; }
+      if (!get().queue.length && !get().currentPlaylist.length) {
+        set({ isPlaying: false, position: 0 });
+        return;
+      }
       // playNext ya mira primero la cola de reproducción; si está vacía,
       // sigue con la playlist/contexto actual.
       get().playNext();
@@ -221,6 +332,10 @@ const useMusicStore = create((set, get) => ({
   },
 
   playNext: () => {
+    if (get().isRadioActive) {
+      get().playRadioNext();
+      return;
+    }
     const { queue, currentPlaylist, currentIndex } = get();
 
     // Si hay canciones en la cola, tienen prioridad sobre la playlist actual
@@ -236,6 +351,10 @@ const useMusicStore = create((set, get) => ({
   },
 
   playPrevious: () => {
+    if (get().isRadioActive) {
+      get().playRadioNext();
+      return;
+    }
     const { currentPlaylist, currentIndex } = get();
     if (!currentPlaylist.length) return;
     const prev = currentIndex === 0 ? currentPlaylist.length - 1 : currentIndex - 1;
@@ -255,6 +374,69 @@ const useMusicStore = create((set, get) => ({
     if (!songs.length) return;
     const shuffled = shuffle(songs);
     get().playSong(shuffled[0], shuffled);
+  },
+
+  startRadio: async () => {
+    const { token, currentSong } = get();
+    if (!token) throw new Error('Inicia sesión para escuchar Radio');
+    const session = ++_radioSession;
+    _radioPrefetch = null;
+    set({ isRadioActive: true, radioLoading: true, radioError: null, isLooping: false, queue: [] });
+    try {
+      const song = await pcFetchRadioSong(token, currentSong?.id);
+      if (session !== _radioSession) return;
+      await get().playSong(song, [song], { fromRadio: true });
+      if (session !== _radioSession) return;
+      set({ radioLoading: false });
+      prefetchRadioSong(token, song.id, session);
+    } catch (error) {
+      if (session !== _radioSession) return;
+      _radioSession += 1;
+      _radioPrefetch = null;
+      set({
+        isRadioActive: false,
+        radioLoading: false,
+        radioError: error.message || 'No se pudo iniciar Radio',
+        currentPlaylist: [],
+        currentIndex: 0,
+      });
+    }
+  },
+
+  stopRadio: () => {
+    _radioSession += 1;
+    _radioPrefetch = null;
+    set({ isRadioActive: false, radioLoading: false, radioError: null, currentPlaylist: [], currentIndex: 0 });
+  },
+
+  playRadioNext: async () => {
+    const { isRadioActive, token, currentSong, radioLoading } = get();
+    if (!isRadioActive || !token || radioLoading) return;
+    const session = _radioSession;
+    const prefetch = _radioPrefetch;
+    _radioPrefetch = null;
+    set({ radioLoading: true, radioError: null });
+    try {
+      const expectedId = String(currentSong?.id);
+      const song = prefetch?.session === session && prefetch.excludeSongId === expectedId
+        ? await prefetch.promise
+        : await pcFetchRadioSong(token, currentSong?.id);
+      if (session !== _radioSession || !get().isRadioActive) return;
+      await get().playSong(song, [song], { fromRadio: true });
+      if (session !== _radioSession || !get().isRadioActive) return;
+      set({ radioLoading: false });
+      prefetchRadioSong(token, song.id, session);
+    } catch (error) {
+      if (session !== _radioSession) return;
+      _radioPrefetch = null;
+      set({
+        isRadioActive: false,
+        radioLoading: false,
+        radioError: error.message || 'Radio no pudo cargar otra canción',
+        currentPlaylist: [],
+        currentIndex: 0,
+      });
+    }
   },
 
   // ── Cola de reproducción ──────────────────────────────────

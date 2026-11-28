@@ -7,6 +7,10 @@ import { useT } from '../i18n';
 export default function LoginScreen({ onLogin, serverUrl }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [temporaryPassword, setTemporaryPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [mustChangePassword, setMustChangePassword] = useState(false);
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const { colors } = useTheme();
@@ -37,9 +41,46 @@ export default function LoginScreen({ onLogin, serverUrl }) {
         return;
       }
       const data = await response.json();
+      if (data.mustChangePassword) {
+        setTemporaryPassword(password);
+        setPassword('');
+        setMustChangePassword(true);
+        return;
+      }
       onLogin(data.token, data.username);
     } catch (e) {
       Alert.alert(t('login.errorConnectionTitle'), t('login.errorConnection', serverUrl, e.message));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleChangePassword = async () => {
+    if (newPassword !== confirmPassword) {
+      Alert.alert(t('login.errorTitle'), t('login.passwordMismatch'));
+      return;
+    }
+    setLoading(true);
+    try {
+      const response = await fetch(`${serverUrl}/api/password/change`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: username.trim(),
+          currentPassword: temporaryPassword,
+          newPassword,
+          confirmPassword,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        Alert.alert(t('login.errorTitle'), data.error || t('login.errorCreds'));
+        return;
+      }
+      setTemporaryPassword('');
+      onLogin(data.token, data.username);
+    } catch (error) {
+      Alert.alert(t('login.errorConnectionTitle'), t('login.errorConnection', serverUrl, error.message));
     } finally {
       setLoading(false);
     }
@@ -60,41 +101,85 @@ export default function LoginScreen({ onLogin, serverUrl }) {
 
         {/* Form */}
         <View style={styles.form}>
-          <View style={styles.inputWrap}>
-            <Icon name="person-outline" size={18} color={colors.textDim} style={styles.inputIcon} />
-            <TextInput
-              style={styles.input}
-              placeholder={t('login.username')}
-              placeholderTextColor={colors.textFaint}
-              value={username}
-              onChangeText={setUsername}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-          </View>
+          {mustChangePassword ? (
+            <>
+              <Text style={styles.passwordNotice}>{t('login.mustChangePassword')}{'\n'}{t('login.passwordRules')}</Text>
+              <View style={styles.inputWrap}>
+                <Icon name="lock-closed-outline" size={18} color={colors.textDim} style={styles.inputIcon} />
+                <TextInput
+                  style={styles.input}
+                  placeholder={t('login.newPassword')}
+                  placeholderTextColor={colors.textFaint}
+                  value={newPassword}
+                  onChangeText={setNewPassword}
+                  secureTextEntry={!showPass}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="new-password"
+                  onSubmitEditing={handleChangePassword}
+                />
+              </View>
+              <View style={styles.inputWrap}>
+                <Icon name="lock-closed-outline" size={18} color={colors.textDim} style={styles.inputIcon} />
+                <TextInput
+                  style={styles.input}
+                  placeholder={t('login.confirmPassword')}
+                  placeholderTextColor={colors.textFaint}
+                  value={confirmPassword}
+                  onChangeText={setConfirmPassword}
+                  secureTextEntry={!showPass}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="new-password"
+                  onSubmitEditing={handleChangePassword}
+                />
+              </View>
+              <TouchableOpacity onPress={() => setShowPass(!showPass)} style={styles.showPasswordButton}>
+                <Text style={styles.showPasswordText}>{showPass ? t('login.hidePassword') : t('login.showPassword')}</Text>
+              </TouchableOpacity>
+            </>
+          ) : (
+            <>
+              <View style={styles.inputWrap}>
+                <Icon name="person-outline" size={18} color={colors.textDim} style={styles.inputIcon} />
+                <TextInput
+                  style={styles.input}
+                  placeholder={t('login.username')}
+                  placeholderTextColor={colors.textFaint}
+                  value={username}
+                  onChangeText={setUsername}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+              </View>
+              <View style={styles.inputWrap}>
+                <Icon name="lock-closed-outline" size={18} color={colors.textDim} style={styles.inputIcon} />
+                <TextInput
+                  style={styles.input}
+                  placeholder={t('login.password')}
+                  placeholderTextColor={colors.textFaint}
+                  value={password}
+                  onChangeText={setPassword}
+                  secureTextEntry={!showPass}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  onSubmitEditing={handleLogin}
+                />
+                <TouchableOpacity onPress={() => setShowPass(!showPass)} style={styles.eyeBtn}>
+                  <Icon name={showPass ? 'eye-off-outline' : 'eye-outline'} size={18} color={colors.textDim} />
+                </TouchableOpacity>
+              </View>
+            </>
+          )}
 
-          <View style={styles.inputWrap}>
-            <Icon name="lock-closed-outline" size={18} color={colors.textDim} style={styles.inputIcon} />
-            <TextInput
-              style={styles.input}
-              placeholder={t('login.password')}
-              placeholderTextColor={colors.textFaint}
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry={!showPass}
-              autoCapitalize="none"
-              autoCorrect={false}
-              onSubmitEditing={handleLogin}
-            />
-            <TouchableOpacity onPress={() => setShowPass(!showPass)} style={styles.eyeBtn}>
-              <Icon name={showPass ? 'eye-off-outline' : 'eye-outline'} size={18} color={colors.textDim} />
-            </TouchableOpacity>
-          </View>
-
-          <TouchableOpacity style={[styles.loginBtn, loading && styles.loginBtnDisabled]} onPress={handleLogin} disabled={loading}>
+          <TouchableOpacity
+            style={[styles.loginBtn, loading && styles.loginBtnDisabled]}
+            onPress={mustChangePassword ? handleChangePassword : handleLogin}
+            disabled={loading}
+          >
             {loading
               ? <ActivityIndicator color="#000" />
-              : <Text style={styles.loginBtnText}>{t('login.signIn')}</Text>
+              : <Text style={styles.loginBtnText}>{mustChangePassword ? t('login.changePassword') : t('login.signIn')}</Text>
             }
           </TouchableOpacity>
         </View>
@@ -116,6 +201,9 @@ const makeStyles = (c) => StyleSheet.create({
   inputIcon: { marginRight: 10 },
   input: { flex: 1, color: c.text, fontSize: 15, paddingVertical: 16 },
   eyeBtn: { padding: 8 },
+  passwordNotice: { color: c.textDim, fontSize: 13, lineHeight: 19, textAlign: 'center', marginBottom: 4 },
+  showPasswordButton: { alignSelf: 'flex-end', paddingVertical: 6, paddingHorizontal: 8 },
+  showPasswordText: { color: c.textDim, fontSize: 13 },
   loginBtn: { backgroundColor: '#1ed760', borderRadius: 12, paddingVertical: 16, alignItems: 'center', marginTop: 8 },
   loginBtnDisabled: { opacity: 0.6 },
   loginBtnText: { color: '#000', fontWeight: '800', fontSize: 16, letterSpacing: 0.3 },

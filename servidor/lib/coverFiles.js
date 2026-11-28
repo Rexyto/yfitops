@@ -55,7 +55,7 @@ export async function cleanupUnusedSongCovers(coverUrls) {
   const candidates = [...new Map(
     coverUrls.map(getLocalCoverPath).filter(Boolean).map(candidate => [candidate.normalized, candidate])
   ).values()];
-  if (candidates.length === 0) return;
+  if (candidates.length === 0) return true;
 
   let connection;
   let songCoverRows;
@@ -68,7 +68,7 @@ export async function cleanupUnusedSongCovers(coverUrls) {
     [playlistCoverRows] = await connection.execute('SELECT cover_url FROM playlists WHERE cover_url IS NOT NULL');
   } catch (error) {
     console.error('[PORTADA] No se pudo comprobar si las imágenes siguen en uso; se conservarán:', error.message);
-    return;
+    return false;
   }
 
   const referencedCovers = new Set(
@@ -80,7 +80,7 @@ export async function cleanupUnusedSongCovers(coverUrls) {
     const songs = parseSongs(playlist.songs);
     if (!songs) {
       console.warn('[PORTADA] Playlist con canciones ilegibles; se conservan las imágenes para evitar borrados incorrectos');
-      return;
+      return false;
     }
     for (const song of songs) {
       const cover = normalizeCoverUrl(song?.coverUrl);
@@ -88,6 +88,7 @@ export async function cleanupUnusedSongCovers(coverUrls) {
     }
   }
 
+  let cleanupSucceeded = true;
   for (const candidate of candidates) {
     if (referencedCovers.has(candidate.normalized)) {
       console.log(`[PORTADA] Conservada ${candidate.normalized}: todavía la usa otra canción`);
@@ -98,10 +99,12 @@ export async function cleanupUnusedSongCovers(coverUrls) {
       console.log(`[PORTADA] Eliminada ${candidate.normalized}: ya no tiene canciones asociadas`);
     } catch (error) {
       if (error.code !== 'ENOENT') {
+        cleanupSucceeded = false;
         console.error(`[PORTADA] No se pudo eliminar ${candidate.normalized}:`, error.message);
       }
     }
   }
+  return cleanupSucceeded;
 }
 
 export function songCoverUrls(songId, scope = null) {

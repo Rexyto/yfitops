@@ -277,6 +277,15 @@
       overflow: hidden;
       transition: background 0.15s ease, color 0.15s ease;
     }
+    button:focus-visible,
+    [tabindex]:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    a:focus-visible {
+      outline: 3px solid #1ed760;
+      outline-offset: 3px;
+      box-shadow: 0 0 0 6px rgba(30, 215, 96, 0.2);
+    }
     #root { width: 100vw; height: 100vh; }
     ::-webkit-scrollbar { width: 6px; }
     ::-webkit-scrollbar-track { background: var(--scrollbar-track); }

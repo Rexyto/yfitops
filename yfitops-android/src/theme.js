@@ -8,9 +8,9 @@ const THEME_KEY = 'yfitops_theme';
 // el tema se vea y se llame igual en los dos sitios.
 const PALETTES = {
   dark: {
-    bg0: '#0a0a0a', bg1: '#0f0f0f', bg2: '#111111', bg3: '#1a1a1a', bg4: '#1e1e1e',
-    border: '#222222', borderStrong: '#2a2a2a',
-    text: '#ffffff', textSecondary: '#cccccc', textMuted: '#888888', textDim: '#666666', textFaint: '#444444',
+    bg0: '#121212', bg1: '#121212', bg2: '#181818', bg3: '#242424', bg4: '#2a2a2a',
+    border: '#282828', borderStrong: '#333333',
+    text: '#ffffff', textSecondary: '#e0e0e0', textMuted: '#b3b3b3', textDim: '#a7a7a7', textFaint: '#777777',
     overlay: 'rgba(0,0,0,0.75)', statusBar: 'light',
   },
   light: {

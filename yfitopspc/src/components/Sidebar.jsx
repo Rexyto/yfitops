@@ -1,127 +1,145 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { shallow } from 'zustand/shallow';
 import useMusicStore from '../store/MusicStore';
 import useSettingsStore from '../store/SettingsStore';
 import { useT } from '../i18n';
-import logo from '../../public/logo.png';
+import { SERVER_URL } from '../api';
 
-const TAB_KEYS = [
-  { key: 'songs',     labelKey: 'nav.songs',     icon: '⊞' },
-  { key: 'favorites', labelKey: 'nav.favorites', icon: '♥' },
-  { key: 'playlists', labelKey: 'nav.playlists', icon: '☰' },
-  { key: 'profile',   labelKey: 'nav.profile',   icon: '👤' },
-  { key: 'settings',  labelKey: 'nav.settings',  icon: '⚙' },
-];
-
-export default function Sidebar({ tab, setTab }) {
-  // Selector superficial: la barra lateral no usa la posición de la
-  // canción, así que no debe re-renderizarse en cada tick del audio.
-  const { username, logout, activeListeners } = useMusicStore(
-    state => ({ username: state.username, logout: state.logout, activeListeners: state.activeListeners }),
-    shallow
-  );
-  const { profilePicture, isOnline } = useSettingsStore();
-  const t = useT();
-
+function Icon({ name }) {
+  const paths = {
+    home: <><path d="m3 10 9-7 9 7" /><path d="M5 9v11h14V9M9 20v-6h6v6" /></>,
+    search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.2 4.2" /></>,
+    heart: <path d="M20.8 8.8c0 4.1-8.8 10-8.8 10s-8.8-5.9-8.8-10a4.8 4.8 0 0 1 8.8-2.6 4.8 4.8 0 0 1 8.8 2.6Z" />,
+    radio: <><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="2" /><path d="M12 3.5v3M20.5 12h-3M12 20.5v-3M3.5 12h3" /></>,
+    list: <><path d="M4 6h16M4 12h16M4 18h16" /><path d="M2 6h.01M2 12h.01M2 18h.01" /></>,
+    plus: <><path d="M12 5v14M5 12h14" /></>,
+    collapse: <><path d="M9 4H4v5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></>,
+  };
   return (
-    <div style={styles.sidebar}>
-      {/* Logo */}
-      <div style={styles.logo}>
-        <img src={logo} style={styles.logoImg} alt="YFitops" />
-        <span style={styles.logoText}>YFitops</span>
-      </div>
-
-      {/* Nav */}
-      <nav style={styles.nav}>
-        {TAB_KEYS.map(tabDef => (
-          <button
-            key={tabDef.key}
-            style={{ ...styles.navItem, ...(tab === tabDef.key ? styles.navItemActive : {}) }}
-            onClick={() => setTab(tabDef.key)}
-          >
-            <span style={styles.navIcon}>{tabDef.icon}</span>
-            <span>{t(tabDef.labelKey)}</span>
-            {tab === tabDef.key && <div style={styles.activeDot} />}
-          </button>
-        ))}
-      </nav>
-
-      {/* Bottom */}
-      <div style={styles.bottom}>
-        {!isOnline && (
-          <div style={styles.offline}>
-            <span style={styles.offlineText}>{t('sidebar.offline')}</span>
-          </div>
-        )}
-        {activeListeners > 0 && (
-          <div style={styles.listeners}>
-            <span>🎧</span>
-            <span style={styles.listenersText}>{t('sidebar.listening', activeListeners)}</span>
-          </div>
-        )}
-        <div style={styles.userRow}>
-          {profilePicture
-            ? <img src={profilePicture} style={styles.avatarImg} alt="" />
-            : <div style={styles.avatar}>{username?.[0]?.toUpperCase() || '?'}</div>
-          }
-          <span style={styles.userName}>{username || 'Usuario'}</span>
-          <button style={styles.logoutBtn} onClick={logout} title={t('sidebar.logout')}>⏏</button>
-        </div>
-      </div>
-    </div>
+    <svg className="library-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {paths[name]}
+    </svg>
   );
 }
 
-const styles = {
-  sidebar: {
-    width: 220, background: 'var(--bg1)', borderRight: '1px solid var(--border)',
-    display: 'flex', flexDirection: 'column', padding: '0 0 16px 0',
-    flexShrink: 0, paddingTop: 32,
-  },
-  logo: { display: 'flex', alignItems: 'center', gap: 10, padding: '20px 20px 24px 20px' },
-  logoImg: { width: 32, height: 32, borderRadius: 8, objectFit: 'cover' },
-  logoText: { fontSize: 20, fontWeight: 800, color: 'var(--text)', letterSpacing: -0.5 },
-  nav: { display: 'flex', flexDirection: 'column', gap: 2, padding: '0 10px' },
-  navItem: {
-    display: 'flex', alignItems: 'center', gap: 12,
-    padding: '11px 14px', borderRadius: 8,
-    background: 'none', border: 'none', color: 'var(--text-dim)',
-    fontSize: 14, fontWeight: 600, cursor: 'pointer',
-    width: '100%', textAlign: 'left', position: 'relative',
-  },
-  navItemActive: { background: 'var(--bg3)', color: 'var(--text)' },
-  navIcon: { fontSize: 16, width: 20, textAlign: 'center' },
-  activeDot: {
-    position: 'absolute', left: 0, top: '50%', transform: 'translateY(-50%)',
-    width: 3, height: 20, background: '#1ed760', borderRadius: 2,
-  },
-  bottom: { marginTop: 'auto', padding: '0 14px', display: 'flex', flexDirection: 'column', gap: 10 },
-  offline: {
-    display: 'flex', alignItems: 'center', gap: 8,
-    background: '#ff555515', border: '1px solid #ff555540',
-    borderRadius: 8, padding: '8px 12px',
-  },
-  offlineText: { color: '#ff8080', fontSize: 12, fontWeight: 700 },
-  listeners: {
-    display: 'flex', alignItems: 'center', gap: 8,
-    background: '#1ed76015', border: '1px solid #1ed76030',
-    borderRadius: 8, padding: '8px 12px',
-  },
-  listenersText: { color: '#1ed760', fontSize: 12, fontWeight: 700 },
-  userRow: {
-    display: 'flex', alignItems: 'center', gap: 10,
-    background: 'var(--bg3)', borderRadius: 10, padding: '10px 12px',
-  },
-  avatar: {
-    width: 30, height: 30, borderRadius: '50%',
-    background: '#1ed76033', border: '1px solid #1ed76055',
-    display: 'flex', alignItems: 'center', justifyContent: 'center',
-    color: '#1ed760', fontWeight: 800, fontSize: 13, flexShrink: 0,
-  },
-  avatarImg: {
-    width: 30, height: 30, borderRadius: '50%', objectFit: 'cover',
-    border: '1px solid #1ed76055', flexShrink: 0,
-  },
-  userName: { flex: 1, color: 'var(--text-secondary)', fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  logoutBtn: { background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-dim)', fontSize: 18, padding: 0, flexShrink: 0, lineHeight: 1 },
-};
+function PlaylistArtwork({ playlist }) {
+  const cover = playlist.coverUrl ? `${SERVER_URL}${playlist.coverUrl}` : null;
+  return cover
+    ? <img src={cover} alt="" loading="lazy" />
+    : <span className="library-art-fallback" style={{ backgroundColor: playlist.coverColor || '#29352d' }} aria-hidden="true">♫</span>;
+}
+
+export default function Sidebar({ tab, navigate, onSelectPlaylist, onToggleCollapsed, collapsed }) {
+  const { playlists, folderPlaylists, activeListeners } = useMusicStore(
+    state => ({ playlists: state.playlists, folderPlaylists: state.folderPlaylists, activeListeners: state.activeListeners }),
+    shallow
+  );
+  const { isOnline } = useSettingsStore(state => ({ isOnline: state.isOnline }), shallow);
+  const t = useT();
+  const [filter, setFilter] = useState('all');
+  const [query, setQuery] = useState('');
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [selectedCollectionKey, setSelectedCollectionKey] = useState('');
+
+  useEffect(() => {
+    setFilter(tab === 'favorites' ? 'favorites' : tab === 'playlists' ? 'playlists' : 'all');
+  }, [tab]);
+
+  const collections = useMemo(() => [
+    ...playlists.map(playlist => ({ playlist, type: 'manual' })),
+    ...folderPlaylists.map(playlist => ({ playlist, type: 'folder' })),
+  ], [playlists, folderPlaylists]);
+  const visibleCollections = collections.filter(({ playlist }) =>
+    filter !== 'favorites' && playlist.name?.toLowerCase().includes(query.trim().toLowerCase())
+  );
+  const showFavorites = filter !== 'playlists' && t('favorites.title').toLowerCase().includes(query.trim().toLowerCase());
+
+  const chooseFilter = (nextFilter, nextTab) => {
+    setFilter(nextFilter);
+    navigate(nextTab);
+  };
+
+  return (
+    <aside className={`desktop-sidebar${collapsed ? ' collapsed' : ''}`}>
+      <nav className="sidebar-primary-nav" aria-label={t('navigation.primary')}>
+        <button type="button" className={`sidebar-primary-item${tab === 'home' ? ' active' : ''}`} onClick={() => navigate('home')} title={t('home.title')}>
+          <Icon name="home" /><span>{t('home.title')}</span>
+        </button>
+        <button type="button" className={`sidebar-primary-item${tab === 'songs' ? ' active' : ''}`} onClick={() => navigate('songs')} title={t('nav.search')}>
+          <Icon name="search" /><span>{t('nav.search')}</span>
+        </button>
+        <button type="button" className={`sidebar-primary-item${tab === 'radio' ? ' active' : ''}`} onClick={() => navigate('radio')} title={t('radio.title')}>
+          <Icon name="radio" /><span>{t('radio.title')}</span>
+        </button>
+      </nav>
+
+      <section className="library-panel">
+        <header className="library-heading">
+          <button type="button" className="library-title" onClick={() => chooseFilter('all', 'home')}>
+            <Icon name="list" /><span>{t('library.title')}</span>
+          </button>
+          <div className="library-heading-actions">
+            <button type="button" className="library-icon-button" onClick={() => setCreateMenuOpen(value => !value)} aria-label={t('library.create')} aria-expanded={createMenuOpen} title={t('library.create')}>
+              <Icon name="plus" />
+            </button>
+            <button type="button" className="library-icon-button library-collapse-button" onClick={onToggleCollapsed} aria-label={t('navigation.toggleSidebar')} title={t('navigation.toggleSidebar')}>
+              <Icon name="collapse" />
+            </button>
+          </div>
+          {createMenuOpen && (
+            <div className="library-create-menu" role="menu">
+              <button type="button" role="menuitem" onClick={() => { setCreateMenuOpen(false); navigate('playlists'); }}>
+                <span className="library-create-icon"><Icon name="plus" /></span>
+                <span><strong>{t('library.create')}</strong><small>{t('library.createHint')}</small></span>
+              </button>
+            </div>
+          )}
+        </header>
+
+        <div className="library-filters" role="group" aria-label={t('library.title')}>
+          <button type="button" className={filter === 'all' ? 'active' : ''} onClick={() => chooseFilter('all', 'home')}>{t('library.all')}</button>
+          <button type="button" className={filter === 'playlists' ? 'active' : ''} onClick={() => chooseFilter('playlists', 'playlists')}>{t('nav.playlists')}</button>
+          <button type="button" className={filter === 'favorites' ? 'active' : ''} onClick={() => chooseFilter('favorites', 'favorites')}>{t('nav.favorites')}</button>
+        </div>
+
+        <label className="library-search">
+          <Icon name="search" />
+          <input value={query} onChange={event => setQuery(event.target.value)} placeholder={t('library.search')} />
+          {query && <button type="button" onClick={() => setQuery('')} aria-label={t('library.clearSearch')}>×</button>}
+        </label>
+
+        <div className="library-list">
+          {showFavorites && (
+            <button type="button" className={`library-item${tab === 'favorites' ? ' active' : ''}`} onClick={() => navigate('favorites')}>
+              <span className="library-item-art favorite-cover">♥</span>
+              <span className="library-item-copy"><strong>{t('favorites.title')}</strong><small>{t('library.favoriteTracks')}</small></span>
+            </button>
+          )}
+          {visibleCollections.map(({ playlist, type }) => (
+            <button
+              type="button"
+              className={`library-item${tab === 'playlists' && selectedCollectionKey === `${type}-${playlist.id}` ? ' active' : ''}`}
+              key={`${type}-${playlist.id}`}
+              onClick={() => {
+                setSelectedCollectionKey(`${type}-${playlist.id}`);
+                onSelectPlaylist(playlist, type);
+              }}
+              title={playlist.name}
+            >
+              <span className="library-item-art"><PlaylistArtwork playlist={playlist} /></span>
+              <span className="library-item-copy"><strong>{playlist.name}</strong><small>{type === 'folder' ? t('home.folderPlaylist') : t('home.playlist')}</small></span>
+            </button>
+          ))}
+          {!showFavorites && visibleCollections.length === 0 && (
+            <p className="library-empty">{query ? t('library.noResults') : t('library.empty')}</p>
+          )}
+        </div>
+      </section>
+
+      <footer className="sidebar-footer">
+        {!isOnline && <span className="sidebar-status offline"><i />{t('sidebar.offline')}</span>}
+        {activeListeners > 0 && <span className="sidebar-status"><i />{t('sidebar.listening', activeListeners)}</span>}
+      </footer>
+    </aside>
+  );
+}

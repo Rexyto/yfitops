@@ -1,54 +1,256 @@
+import { useEffect } from 'react';
+import { Link } from 'react-router-dom';
+
+const sections = [
+  ['responsable', 'Responsable y contacto'],
+  ['datos', 'Datos que se tratan'],
+  ['finalidades', 'Para qué se usan'],
+  ['cookies', 'Cookies y sesión'],
+  ['destinatarios', 'Acceso y destinatarios'],
+  ['conservacion', 'Conservación'],
+  ['derechos', 'Tus derechos'],
+  ['seguridad', 'Seguridad'],
+  ['cambios', 'Cambios en esta política'],
+];
+
 export default function PrivacyPage() {
+  useEffect(() => {
+    const previousTitle = document.title;
+    document.title = 'Política de privacidad | YFitops';
+    return () => {
+      document.title = previousTitle;
+    };
+  }, []);
+
   return (
-    <div className="legal-page">
-      <h1>Política de Privacidad</h1>
-      <div className="legal-updated">Última actualización: Julio 2026</div>
+    <article className="legal-page">
+      <header className="legal-hero">
+        <h1>Política de privacidad</h1>
+        <p className="legal-lead">
+          Aquí explicamos qué información puede tratar YFitops, para qué se
+          utiliza y cómo puedes ejercer tus derechos. La política describe el
+          funcionamiento de esta instancia y debe leerse junto con los
+          <Link to="/terms"> términos y condiciones</Link>.
+        </p>
+        <div className="legal-meta">
+          <span><strong>Última actualización</strong> 2 de noviembre de 2026</span>
+          <span>Aplicable al sitio web y a las funciones de YFitops</span>
+        </div>
+      </header>
 
-      <p>
-        En YFitops nos tomamos en serio la privacidad de nuestros usuarios.
-        Este documento explica qué información recopilamos, cómo la usamos y
-        qué derechos tienes sobre ella.
-      </p>
+      <div className="legal-summary" aria-label="Resumen de privacidad">
+        <div>
+          <span className="legal-summary-label">En pocas palabras</span>
+          <p>
+            YFitops necesita datos de cuenta y de reproducción para ofrecer la
+            biblioteca, las playlists y las estadísticas. El panel utiliza una
+            cookie técnica para mantener la sesión; no se usan cookies
+            publicitarias ni de analítica en el código de la web.
+          </p>
+        </div>
+        <Link to="/terms" className="legal-summary-link">
+          Consultar términos
+        </Link>
+      </div>
 
-      <h2>1. Información que recopilamos</h2>
-      <ul>
-        <li>Datos de cuenta: nombre de usuario y contraseña (almacenada de forma cifrada).</li>
-        <li>Datos de uso: canciones reproducidas, playlists creadas y estadísticas de actividad.</li>
-        <li>Datos técnicos: dirección IP, tipo de dispositivo y registros de acceso, con fines de seguridad.</li>
-      </ul>
+      <div className="legal-layout">
+        <aside className="legal-toc">
+          <nav aria-label="Contenido de la política de privacidad">
+            <strong>En esta página</strong>
+            {sections.map(([id, title]) => (
+              <a key={id} href={`#${id}`}>
+                {title}
+              </a>
+            ))}
+          </nav>
+        </aside>
 
-      <h2>2. Cómo usamos tu información</h2>
-      <p>
-        Utilizamos los datos exclusivamente para ofrecer el servicio: autenticarte,
-        mostrar tus estadísticas de escucha, sincronizar tus playlists entre
-        dispositivos y mantener la seguridad de la plataforma.
-      </p>
+        <div className="legal-content">
+          <section id="responsable" className="legal-section">
+            <h2>Responsable y contacto</h2>
+            <p>
+              El responsable del tratamiento es la persona o entidad que opera
+              y administra la instancia concreta de YFitops: decide para qué se
+              usan los datos y cómo se gestiona el servicio. Si accedes a una
+              instalación administrada por otra persona, esa persona o entidad
+              es quien debe atender tus consultas de privacidad.
+            </p>
+            <p>
+              Para esta instalación, puedes iniciar una consulta desde el
+              <a href="https://github.com/Rexyto" target="_blank" rel="noreferrer">
+                perfil público del creador
+              </a>
+              , enlazado también en el pie de página. Si quien administra el
+              servicio es otra persona, solicita sus datos de contacto
+              directamente al administrador.
+            </p>
+          </section>
 
-      <h2>3. Con quién compartimos datos</h2>
-      <p>
-        No vendemos ni compartimos tu información personal con terceros. Los
-        datos permanecen almacenados en el servidor de YFitops y solo son
-        accesibles por los administradores del sistema.
-      </p>
+          <section id="datos" className="legal-section">
+            <h2>Datos que se tratan</h2>
+            <ul>
+              <li>
+                <strong>Cuenta y acceso:</strong> nombre de usuario, identificador
+                interno y un hash bcrypt de la contraseña; esta no se almacena
+                como texto legible ni puede consultarse desde el panel. Las
+                contraseñas temporales se muestran una sola vez al administrador.
+              </li>
+              <li>
+                <strong>Biblioteca y actividad:</strong> favoritos, playlists y
+                preferencias asociadas a la cuenta; canciones y playlists
+                reproducidas; duración y fecha de escucha; y estadísticas o
+                logros calculados a partir de esa actividad.
+              </li>
+              <li>
+                <strong>Datos técnicos:</strong> identificador de solicitud,
+                método y ruta solicitada, resultado y duración, necesarios para
+                operar y diagnosticar el servicio. La protección antiabuso puede
+                utilizar temporalmente la dirección IP o el identificador de
+                cuenta en memoria para limitar solicitudes; si se bloquea
+                actividad abusiva, la clave asociada puede aparecer en los
+                registros operativos, cuya conservación depende del operador.
+              </li>
+              <li>
+                <strong>Sesión del navegador:</strong> un token de sesión en una
+                cookie técnica cuando inicias sesión en el panel.
+              </li>
+              <li>
+                <strong>Rendimiento:</strong> tipo de operación, plataforma,
+                duración, resultado y tamaño transferido cuando está disponible.
+                Estas muestras no incluyen cuenta, IP ni identificador de canción;
+                se agregan por día y plataforma para las gráficas administrativas.
+              </li>
+            </ul>
+            <p>
+              Los registros del servidor de alojamiento pueden contener
+              información técnica adicional según la configuración del
+              operador y de su proveedor.
+            </p>
+          </section>
 
-      <h2>4. Seguridad</h2>
-      <p>
-        Aplicamos medidas razonables para proteger tu información, incluyendo
-        el cifrado de contraseñas y el acceso restringido mediante claves de
-        API para integraciones de bots.
-      </p>
+          <section id="finalidades" className="legal-section">
+            <h2>Para qué se usan</h2>
+            <ul>
+              <li>Crear y mantener tu acceso autorizado y verificar tu identidad.</li>
+              <li>Ofrecer la biblioteca musical, playlists, favoritos y sincronización entre clientes.</li>
+              <li>Registrar el historial de reproducción y generar estadísticas personales y logros.</li>
+              <li>Medir tiempos de subida, entrega de audio e inicio de reproducción para diagnosticar el rendimiento.</li>
+              <li>Proteger el servicio frente a abuso, investigar errores y mantener su funcionamiento.</li>
+              <li>Cumplir obligaciones legales cuando sean aplicables.</li>
+            </ul>
+            <p>
+              Cuando sea aplicable la normativa de protección de datos, el
+              tratamiento se basará en la prestación solicitada, en el interés
+              legítimo de mantener la seguridad y disponibilidad del servicio,
+              o en el cumplimiento de una obligación legal, según corresponda.
+            </p>
+          </section>
 
-      <h2>5. Tus derechos</h2>
-      <p>
-        Puedes solicitar la eliminación de tu cuenta y de los datos asociados
-        en cualquier momento contactando a un administrador del sistema.
-      </p>
+          <section id="cookies" className="legal-section">
+            <h2>Cookies y sesión</h2>
+            <p>
+              El panel utiliza la cookie técnica <code>web_token</code> para
+              recordar que has iniciado sesión y permitir las funciones
+              protegidas. Está marcada como HTTP-only y SameSite=Lax, y la
+              sesión expira a los tres días. Al cerrar sesión, el panel solicita
+              eliminarla.
+            </p>
+            <p>
+              Esta cookie es necesaria para el inicio de sesión; la web no
+              incorpora cookies publicitarias ni de analítica. La seguridad de
+              la conexión también depende de que el operador publique el
+              servicio correctamente configurado, incluido el uso de HTTPS.
+            </p>
+          </section>
 
-      <h2>6. Cambios en esta política</h2>
-      <p>
-        Podemos actualizar esta política ocasionalmente. Los cambios
-        relevantes se anunciarán dentro de la aplicación.
-      </p>
-    </div>
+          <section id="destinatarios" className="legal-section">
+            <h2>Acceso y destinatarios</h2>
+            <p>
+              Los datos no se venden. Pueden acceder a ellos los administradores
+              autorizados para gestionar la instancia y, cuando sea necesario,
+              los proveedores de alojamiento, base de datos o mantenimiento
+              contratados por quien la opera. Esos proveedores deben utilizar
+              los datos únicamente para prestar el servicio correspondiente,
+              conforme a las condiciones y garantías que establezca el operador.
+            </p>
+            <p>
+              Cada operador es responsable de identificar sus proveedores y de
+              informar sobre cualquier transferencia internacional que realice.
+              La información de esta instalación puede diferir de la de otra
+              instalación de YFitops.
+            </p>
+          </section>
+
+          <section id="conservacion" className="legal-section">
+            <h2>Conservación</h2>
+            <p>
+              Los datos de cuenta, playlists e historial se conservan mientras
+              la cuenta esté activa y sean necesarios para prestar el servicio.
+              Las muestras agregadas de rendimiento se eliminan automáticamente
+              cuando superan 30 días; el servidor las depura al arrancar y cada
+              hora.
+              Los registros técnicos y las copias de seguridad dependen de la
+              configuración y los ciclos de mantenimiento del operador; no hay
+              un plazo único aplicable a todas las instalaciones.
+            </p>
+            <p>
+              Puedes pedir la eliminación de tu cuenta y de los datos asociados
+              al administrador. La eliminación puede estar sujeta a obligaciones
+              legales y a los plazos necesarios para que las copias de seguridad
+              se sobrescriban.
+            </p>
+          </section>
+
+          <section id="derechos" className="legal-section">
+            <h2>Tus derechos</h2>
+            <p>
+              Según la normativa aplicable, puedes solicitar acceso,
+              rectificación, supresión, limitación u oposición al tratamiento y,
+              cuando proceda, la portabilidad de tus datos. También puedes
+              retirar un consentimiento cuando el tratamiento se base en él;
+              esto no afecta al tratamiento realizado antes de retirarlo.
+            </p>
+            <p>
+              Para ejercerlos, contacta con quien administra tu instancia e
+              indica qué solicitud quieres realizar. Si consideras que tus
+              derechos no se han atendido, puedes reclamar ante la autoridad de
+              protección de datos competente; en España, la Agencia Española
+              de Protección de Datos (<a href="https://www.aepd.es/" target="_blank" rel="noreferrer">AEPD</a>).
+            </p>
+          </section>
+
+          <section id="seguridad" className="legal-section">
+            <h2>Seguridad</h2>
+            <p>
+              El operador debe limitar el acceso administrativo y mantener
+              actualizados el servidor y sus dependencias. Ningún sistema
+              conectado a Internet puede garantizar seguridad absoluta. Usa una
+              contraseña única y avisa al administrador si sospechas que una
+              cuenta o sesión está comprometida.
+            </p>
+          </section>
+
+          <section id="cambios" className="legal-section">
+            <h2>Cambios en esta política</h2>
+            <p>
+              Esta política puede cambiar si evoluciona el servicio o la
+              normativa. Publicaremos la versión vigente en esta página y
+              actualizaremos la fecha indicada arriba. Si un cambio afecta de
+              forma importante al uso de los datos, el operador procurará
+              comunicarlo por un canal adecuado.
+            </p>
+          </section>
+
+          <div className="legal-endnote">
+            <span aria-hidden="true">✓</span>
+            <p>
+              ¿Tienes dudas sobre el uso de tus datos? Consulta primero al
+              administrador de tu instancia. También puedes revisar los
+              <Link to="/terms"> términos y condiciones</Link>.
+            </p>
+          </div>
+        </div>
+      </div>
+    </article>
   );
 }

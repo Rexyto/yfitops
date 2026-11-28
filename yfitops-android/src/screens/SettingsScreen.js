@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useState } from 'react';
 import {
-  View, Text, StyleSheet, TouchableOpacity, ScrollView, Image, Alert, Linking, TextInput, BackHandler,
+  View, Text, StyleSheet, TouchableOpacity, ScrollView, Image, Alert, Linking, TextInput, BackHandler, ActivityIndicator, Platform, Share,
 } from 'react-native';
 import Constants from 'expo-constants';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -12,8 +12,9 @@ import { useTheme, THEMES } from '../theme';
 import { useT } from '../i18n';
 import { resolveMediaUrl } from '../utils/mediaUrl';
 
-function resolveSongsForPlaylist(playlist, type, allSongs) {
-  if (type === 'folder') return playlist.songs || [];
+const PUBLIC_WEB_URL = 'https://yfitops.duckdns.org';
+
+function resolveSongsForPlaylist(playlist, allSongs) {
   return allSongs.filter(s => playlist.songs?.includes(s.id));
 }
 
@@ -27,7 +28,7 @@ function Section({ title, subtitle, children, onLayout, c, styles }) {
   );
 }
 
-function DownloadableRow({ playlist, type, allSongs, isOnline, SERVER_URL, styles, colors }) {
+function DownloadableRow({ playlist, allSongs, isOnline, SERVER_URL, styles, colors }) {
   const t = useT();
   const {
     isPlaylistDownloaded, downloadPlaylist, removeOfflinePlaylist,
@@ -41,17 +42,18 @@ function DownloadableRow({ playlist, type, allSongs, isOnline, SERVER_URL, style
   const count = playlist.songs?.length ?? 0;
 
   const handleDownload = async () => {
-    const resolved = resolveSongsForPlaylist(playlist, type, allSongs)
-      .map(s => ({ ...s, _fullUrl: `${SERVER_URL}${s.url}` }));
-    if (resolved.length === 0) return;
-    await downloadPlaylist(
-      { id: playlist.id, name: playlist.name, type, coverColor: playlist.coverColor, coverUrl: playlist.coverUrl, totalDuration: playlist.totalDuration },
-      resolved,
-    );
-    // Logro "Modo Avión": se reclama en el servidor. Es idempotente (si ya
-    // estaba desbloqueado, el servidor simplemente no hace nada), así que
-    // no hace falta comprobar aquí si es la primera descarga o no.
-    claimAchievement('offline_first');
+    try {
+      const selectedSongs = resolveSongsForPlaylist(playlist, allSongs);
+      const resolved = selectedSongs.map(s => ({ ...s, _fullUrl: `${SERVER_URL}${s.url}` }));
+      if (resolved.length === 0) return;
+      await downloadPlaylist(
+        { id: playlist.id, name: playlist.name, type: 'manual', coverColor: playlist.coverColor, coverUrl: playlist.coverUrl, totalDuration: playlist.totalDuration },
+        resolved,
+      );
+      claimAchievement('offline_first');
+    } catch {
+      Alert.alert(t('login.errorTitle'), t('settings.downloads.error'));
+    }
   };
 
   return (
@@ -90,6 +92,9 @@ function DownloadableRow({ playlist, type, allSongs, isOnline, SERVER_URL, style
           style={[styles.downloadCardButton, !isOnline && styles.downloadBtnDisabled]}
           onPress={handleDownload}
           disabled={!isOnline || count === 0}
+          accessibilityRole="button"
+          accessibilityLabel={`${t('settings.downloads.download')} ${playlist.name}`}
+          accessibilityState={{ disabled: !isOnline || count === 0 }}
         >
           <Icon name="download-outline" size={17} color={isOnline && count > 0 ? '#000' : colors.textDim} />
           <Text style={[styles.downloadCardButtonText, (!isOnline || count === 0) && styles.downloadCardButtonTextDisabled]}>{t('settings.downloads.download')}</Text>
@@ -138,15 +143,15 @@ function StorageGlyph({ styles }) {
   );
 }
 
-export default function SettingsScreen({ onLogout }) {
-  const { playlists, folderPlaylists, songs, SERVER_URL } = useContext(MusicContext);
+export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = true }) {
+  const { playlists, songs, SERVER_URL, profile, token, loadPlaylists, uploadProfileAvatar, deleteProfileAvatar } = useContext(MusicContext);
   const {
     profilePicture, uploadProfilePicture, removeProfilePicture,
     language, setLanguage, isOnline, offlinePlaylists, downloadedSongIds,
     cacheBytes, cacheSizeLabel, clearCache, removeOfflinePlaylist,
   } = useSettings();
   const {
-    achievements, achievementsLoading, stats, statsLoading, fetchAchievements, fetchStats,
+    achievements, achievementsLoading, stats, statsLoading,
   } = useContext(MusicContext);
   const { theme, setTheme, colors } = useTheme();
   const t = useT();
@@ -160,35 +165,210 @@ export default function SettingsScreen({ onLogout }) {
   const [achSearch, setAchSearch] = useState('');
   const [achStatusFilter, setAchStatusFilter] = useState('all'); // all | unlocked | locked
   const [achCategoryFilter, setAchCategoryFilter] = useState('all');
-  const [activeSection, setActiveSection] = useState(null);
+  const [activeSection, setActiveSection] = useState('profile');
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [spotifyStatus, setSpotifyStatus] = useState(null);
+  const [spotifyPlaylists, setSpotifyPlaylists] = useState([]);
+  const [spotifyImportResult, setSpotifyImportResult] = useState(null);
+  const [spotifyBusy, setSpotifyBusy] = useState(false);
+  const [spotifyError, setSpotifyError] = useState('');
+  const [profilePrivacy, setProfilePrivacy] = useState({ bio: '', isPublic: false, shareStats: false });
+  const [privacyBusy, setPrivacyBusy] = useState(false);
+  const [privacyError, setPrivacyError] = useState('');
+  const profilePrivacyLoadedRef = React.useRef(false);
 
-  // Refresca logros/estadísticas cada vez que se entra en Ajustes (esta
-  // pantalla se desmonta al cambiar de pestaña, así que esto equivale a
-  // "refrescar al abrir", igual que en la app de PC).
   React.useEffect(() => {
-    fetchAchievements();
-    fetchStats();
-  }, []);
+    if (!isActive || !['profile', 'privacy'].includes(activeSection) || profilePrivacyLoadedRef.current) return undefined;
+    if (profile) {
+      setProfilePrivacy({
+        bio: profile.bio || '',
+        isPublic: Boolean(profile.isPublic),
+        shareStats: Boolean(profile.shareStats),
+      });
+      profilePrivacyLoadedRef.current = true;
+      return undefined;
+    }
+    let cancelled = false;
+    setPrivacyError('');
+    fetch(`${SERVER_URL}/api/profile`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(async response => {
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const errorKey = activeSection === 'profile' ? 'settings.profile.bioLoadError' : 'settings.privacy.loadError';
+          throw new Error(result.error || t(errorKey));
+        }
+        if (!cancelled) {
+          setProfilePrivacy({
+            bio: result.bio || '',
+            isPublic: Boolean(result.isPublic),
+            shareStats: Boolean(result.shareStats),
+          });
+          profilePrivacyLoadedRef.current = true;
+        }
+      })
+      .catch(error => { if (!cancelled) setPrivacyError(error.message); });
+    return () => { cancelled = true; };
+  }, [isActive, activeSection, profile, SERVER_URL, token]);
+
+  const saveProfilePrivacy = async (section = 'privacy') => {
+    setPrivacyBusy(true);
+    setPrivacyError('');
+    try {
+      const response = await fetch(`${SERVER_URL}/api/profile`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(profilePrivacy),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const errorKey = section === 'profile' ? 'settings.profile.bioSaveError' : 'settings.privacy.saveError';
+        throw new Error(result.error || t(errorKey));
+      }
+      setProfilePrivacy(current => ({ ...current, ...result }));
+      profilePrivacyLoadedRef.current = true;
+      Alert.alert(
+        t(section === 'profile' ? 'settings.profile.title' : 'settings.privacy.title'),
+        t(section === 'profile' ? 'settings.profile.bioSaved' : 'settings.privacy.saved'),
+      );
+    } catch (error) {
+      const errorKey = section === 'profile' ? 'settings.profile.bioSaveError' : 'settings.privacy.saveError';
+      setPrivacyError(error.message || t(errorKey));
+    } finally {
+      setPrivacyBusy(false);
+    }
+  };
+
+  const shareProfile = async () => {
+    if (!profile?.username || !profilePrivacy.isPublic) return;
+    const url = `${PUBLIC_WEB_URL}/profile/${encodeURIComponent(profile.username)}`;
+    try {
+      await Share.share({ message: url, url });
+    } catch (error) {
+      setPrivacyError(error.message || t('settings.privacy.shareError'));
+    }
+  };
 
   useEffect(() => {
+    if (!isActive) return undefined;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (!activeSection) return false;
-      setActiveSection(null);
+      if (!activeSection || activeSection === 'profile') return false;
+      setActiveSection(activeSection === 'settings' ? 'profile' : 'settings');
       return true;
     });
     return () => subscription.remove();
-  }, [activeSection]);
+  }, [activeSection, isActive]);
+
+  const requestSpotify = async (endpoint, options = {}) => {
+    const response = await fetch(`${SERVER_URL}/api/spotify/${endpoint}`, {
+      ...options,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+      },
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'No se pudo completar la operación de Spotify');
+    return result;
+  };
+
+  const refreshSpotify = async () => {
+    const status = await requestSpotify('status');
+    setSpotifyStatus(status);
+    if (status.connected && status.configured) {
+      setSpotifyPlaylists(await requestSpotify('playlists'));
+    } else {
+      setSpotifyPlaylists([]);
+    }
+  };
+
+  useEffect(() => {
+    if (!isActive || activeSection !== 'spotify') return;
+    setSpotifyError('');
+    refreshSpotify().catch(error => setSpotifyError(error.message));
+  }, [isActive, activeSection]);
+
+  const connectSpotify = async () => {
+    setSpotifyBusy(true);
+    setSpotifyError('');
+    try {
+      const { authorizationUrl } = await requestSpotify('connect', { method: 'POST', body: '{}' });
+      await Linking.openURL(authorizationUrl);
+      Alert.alert('Spotify', 'Autoriza YFitops en el navegador y vuelve aquí. Después pulsa «Actualizar estado».');
+    } catch (error) {
+      setSpotifyError(error.message);
+    } finally {
+      setSpotifyBusy(false);
+    }
+  };
+
+  const importSpotifyPlaylist = async playlist => {
+    setSpotifyBusy(true);
+    setSpotifyError('');
+    setSpotifyImportResult(null);
+    try {
+      const result = await requestSpotify('import', {
+        method: 'POST',
+        body: JSON.stringify({ playlistId: playlist.id }),
+      });
+      setSpotifyImportResult(result);
+      await loadPlaylists();
+      Alert.alert('Spotify', `Playlist «${result.playlistName}» importada como privada de YFitops (${result.importedSongs} canciones).`);
+    } catch (error) {
+      setSpotifyError(error.message);
+    } finally {
+      setSpotifyBusy(false);
+    }
+  };
+
+  const disconnectSpotify = async () => {
+    Alert.alert('Desvincular Spotify', 'Las playlists ya importadas se conservarán.', [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Desvincular',
+        style: 'destructive',
+        onPress: async () => {
+          setSpotifyBusy(true);
+          try {
+            await requestSpotify('disconnect', { method: 'DELETE' });
+            setSpotifyStatus(current => ({ ...current, connected: false, spotifyDisplayName: null }));
+            setSpotifyPlaylists([]);
+          } catch (error) {
+            setSpotifyError(error.message);
+          } finally {
+            setSpotifyBusy(false);
+          }
+        },
+      },
+    ]);
+  };
+
+  const contactMissingSpotifySongs = async () => {
+    if (!spotifyImportResult?.missingSongs?.length) return;
+    const lines = spotifyImportResult.missingSongs
+      .map(song => `* ${song.title}${song.artist ? ` — ${song.artist}` : ''}`)
+      .join('\n');
+    const body = `Hola!\n\nNo pudimos encontrar estas canciones:\n${lines}\n\n¿Podrían agregarlas a YFitops, por favor?\n\nSaludos.`;
+    const email = encodeURIComponent(spotifyImportResult.contactEmail).replace(/%40/gi, '@');
+    const url = `mailto:${email}?subject=${encodeURIComponent('Canciones no encontradas en YFitops')}&body=${encodeURIComponent(body)}`;
+    try { await Linking.openURL(url); } catch (error) { setSpotifyError(error.message); }
+  };
 
   const handleUploadPic = async () => {
     setError('');
     setUploading(true);
     try {
-      await uploadProfilePicture();
+      const uri = await uploadProfilePicture();
+      if (uri) await uploadProfileAvatar(uri);
     } catch (e) {
       setError(e.message === 'no-permission' ? t('settings.profile.noPermission') : t('song.uploadError'));
     } finally {
       setUploading(false);
     }
+  };
+  const handleRemoveProfilePicture = async () => {
+    await removeProfilePicture();
+    await deleteProfileAvatar();
   };
 
   const handleClearCache = async () => {
@@ -197,7 +377,23 @@ export default function SettingsScreen({ onLogout }) {
     try { await clearCache(); } finally { setClearing(false); setConfirmClear(false); }
   };
 
-  const totalOfflineCount = offlinePlaylists.length;
+  const handleCheckUpdates = async () => {
+    if (!onCheckUpdates || checkingUpdates) return;
+    setCheckingUpdates(true);
+    try {
+      await onCheckUpdates();
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const visibleOfflinePlaylists = offlinePlaylists.filter(saved =>
+    saved.type !== 'folder' && playlists.some(playlist => String(playlist.id) === String(saved.id))
+  );
+  const availablePlaylists = playlists.filter(playlist =>
+    !visibleOfflinePlaylists.some(saved => String(saved.id) === String(playlist.id))
+  );
+  const totalOfflineCount = visibleOfflinePlaylists.length;
   const appVersion = Constants.expoConfig?.version || '—';
 
   // ── Estadísticas: reales, calculadas por el servidor a partir del
@@ -232,7 +428,8 @@ export default function SettingsScreen({ onLogout }) {
       id: 'account',
       title: t('settings.group.account'),
       items: [
-        { id: 'profile', icon: '👤', label: t('settings.index.profile'), hint: t('settings.index.profileHint') },
+        { id: 'privacy', icon: '🔒', label: t('settings.index.privacy'), hint: t('settings.index.privacyHint') },
+        { id: 'spotify', icon: 'spotify', label: t('settings.index.spotify'), hint: t('settings.index.spotifyHint') },
         { id: 'achievements', icon: '🏆', label: t('settings.index.achievements'), hint: t('settings.index.achievementsHint') },
       ],
     },
@@ -257,15 +454,37 @@ export default function SettingsScreen({ onLogout }) {
   return (
     <View style={styles.container}>
       <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
-        {activeSection ? (
-          <TouchableOpacity style={styles.backHeader} onPress={() => setActiveSection(null)} accessibilityRole="button" accessibilityLabel={t('playlists.back')}>
+        {activeSection !== 'profile' ? (
+          <TouchableOpacity
+            style={styles.backHeader}
+            onPress={() => setActiveSection(activeSection === 'settings' ? 'profile' : 'settings')}
+            accessibilityRole="button"
+            accessibilityLabel={t('playlists.back')}
+          >
             <Icon name="chevron-back" size={26} color={colors.text} />
           </TouchableOpacity>
         ) : null}
         <View style={styles.headerText}>
-          <Text style={styles.headerTitle}>{activeSection ? INDEX.find(item => item.id === activeSection)?.label : t('settings.title')}</Text>
-          {!activeSection && <Text style={styles.headerSub}>{t('settings.mobileHint')}</Text>}
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            {activeSection === 'profile'
+              ? profile?.username || t('settings.profile.title')
+              : activeSection === 'settings'
+                ? t('settings.title')
+                : INDEX.find(item => item.id === activeSection)?.label || t('settings.title')}
+          </Text>
+          {activeSection === 'settings' && <Text style={styles.headerSub}>{t('settings.mobileHint')}</Text>}
         </View>
+        {activeSection === 'profile' && (
+          <TouchableOpacity
+            style={styles.settingsActionButton}
+            onPress={() => setActiveSection('settings')}
+            accessibilityRole="button"
+            accessibilityLabel={t('settings.title')}
+          >
+            <Icon name="settings-outline" size={17} color={colors.text} />
+            <Text style={styles.settingsActionText}>{t('settings.title')}</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {!isOnline && (
@@ -274,7 +493,7 @@ export default function SettingsScreen({ onLogout }) {
         </View>
       )}
 
-      {!activeSection ? (
+      {activeSection === 'settings' ? (
         <ScrollView style={styles.menuScroll} contentContainerStyle={styles.menuContent} showsVerticalScrollIndicator={false}>
           {SETTINGS_GROUPS.map(group => (
             <View key={group.id} style={styles.menuSection}>
@@ -288,7 +507,11 @@ export default function SettingsScreen({ onLogout }) {
                     activeOpacity={0.65}
                     accessibilityRole="button"
                   >
-                    <View style={styles.menuIcon}><Text style={styles.menuEmoji}>{item.icon}</Text></View>
+                    <View style={styles.menuIcon}>
+                      {item.icon === 'spotify'
+                        ? <Icon name="spotify" size={22} />
+                        : <Text style={styles.menuEmoji}>{item.icon}</Text>}
+                    </View>
                     <View style={styles.menuCopy}>
                       <Text style={styles.menuLabel}>{item.label}</Text>
                       <Text style={styles.menuHint} numberOfLines={1}>{item.hint}</Text>
@@ -315,6 +538,20 @@ export default function SettingsScreen({ onLogout }) {
               <Text style={styles.appInfoVersion}>v{appVersion}</Text>
             </View>
           </View>
+          {Platform.OS === 'android' && (
+            <TouchableOpacity
+              style={[styles.updateCheckButton, (!isOnline || checkingUpdates) && styles.updateCheckButtonDisabled]}
+              onPress={handleCheckUpdates}
+              disabled={!isOnline || checkingUpdates}
+              accessibilityRole="button"
+              accessibilityLabel={t('settings.checkUpdates')}
+            >
+              {checkingUpdates && <ActivityIndicator size="small" color="#000" />}
+              <Text style={styles.updateCheckButtonText}>
+                {checkingUpdates ? t('app.updateChecking') : t('settings.checkUpdates')}
+              </Text>
+            </TouchableOpacity>
+          )}
         </ScrollView>
       ) : (
       <ScrollView key={activeSection} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 32 }} showsVerticalScrollIndicator={false}>
@@ -323,17 +560,17 @@ export default function SettingsScreen({ onLogout }) {
           <Section c={colors} styles={styles}>
             <View style={styles.profileRow}>
               <View style={styles.avatarWrap}>
-                {profilePicture
-                  ? <Image source={{ uri: profilePicture }} style={styles.avatarImg} />
+                {(profile?.avatarUrl || profilePicture)
+                  ? <Image source={{ uri: profile?.avatarUrl ? `${SERVER_URL}${profile.avatarUrl}` : profilePicture }} style={styles.avatarImg} />
                   : <View style={styles.avatarEmpty}><Text style={{ fontSize: 28 }}>👤</Text></View>
                 }
               </View>
               <View style={styles.profileActions}>
                 <TouchableOpacity style={styles.primaryBtn} onPress={handleUploadPic} disabled={uploading}>
-                  <Text style={styles.primaryBtnText}>{profilePicture ? t('settings.profile.change') : t('settings.profile.upload')}</Text>
+                  <Text style={styles.primaryBtnText}>{profile?.avatarUrl || profilePicture ? t('settings.profile.change') : t('settings.profile.upload')}</Text>
                 </TouchableOpacity>
-                {profilePicture && (
-                  <TouchableOpacity style={styles.secondaryBtn} onPress={removeProfilePicture}>
+                {(profile?.avatarUrl || profilePicture) && (
+                  <TouchableOpacity style={styles.secondaryBtn} onPress={handleRemoveProfilePicture}>
                     <Text style={styles.secondaryBtnText}>{t('settings.profile.remove')}</Text>
                   </TouchableOpacity>
                 )}
@@ -341,6 +578,25 @@ export default function SettingsScreen({ onLogout }) {
             </View>
             <Text style={styles.profilePrivacy}>{t('settings.profile.subtitle')}</Text>
             {!!error && <Text style={styles.errorText}>{error}</Text>}
+          </Section>
+
+          <Section c={colors} styles={styles} title={t('settings.profile.bioTitle')} subtitle={t('settings.profile.bioHint')}>
+            <TextInput
+              style={styles.privacyBio}
+              value={profilePrivacy.bio}
+              onChangeText={bio => setProfilePrivacy(current => ({ ...current, bio }))}
+              placeholder={t('settings.profile.bio')}
+              placeholderTextColor={colors.textDim}
+              multiline
+              maxLength={500}
+              textAlignVertical="top"
+            />
+            {!!privacyError && <Text style={styles.errorText}>{privacyError}</Text>}
+            <TouchableOpacity style={styles.primaryBtn} onPress={() => saveProfilePrivacy('profile')} disabled={privacyBusy}>
+              <Text style={styles.primaryBtnText}>
+                {privacyBusy ? t('settings.profile.savingBio') : t('settings.profile.saveBio')}
+              </Text>
+            </TouchableOpacity>
           </Section>
 
           <Section c={colors} styles={styles} title={t('settings.stats.title')} subtitle={t('settings.stats.subtitle')}>
@@ -380,9 +636,73 @@ export default function SettingsScreen({ onLogout }) {
                   <Text style={styles.highlightEmpty}>{statsLoading ? t('settings.stats.loading') : t('settings.stats.noDataYet')}</Text>
                 )}
               </View>
+              <View style={styles.highlightCard}>
+                <Text style={styles.highlightLabel}>🎤 {t('settings.stats.mostPlayedArtist')}</Text>
+                {stats?.mostPlayedArtist ? (
+                  <>
+                    <Text style={styles.highlightTitle} numberOfLines={1}>{stats.mostPlayedArtist.name}</Text>
+                    <Text style={styles.highlightPlays}>{stats.mostPlayedArtist.playCount}</Text>
+                  </>
+                ) : (
+                  <Text style={styles.highlightEmpty}>{statsLoading ? t('settings.stats.loading') : t('settings.stats.noDataYet')}</Text>
+                )}
+              </View>
+              <View style={styles.highlightCard}>
+                <Text style={styles.highlightLabel}>🎼 {t('settings.stats.mostPlayedGenre')}</Text>
+                {stats?.mostPlayedGenre ? (
+                  <>
+                    <Text style={styles.highlightTitle} numberOfLines={1}>{stats.mostPlayedGenre.name}</Text>
+                    <Text style={styles.highlightPlays}>{stats.mostPlayedGenre.playCount}</Text>
+                  </>
+                ) : (
+                  <Text style={styles.highlightEmpty}>{statsLoading ? t('settings.stats.loading') : t('settings.stats.noDataYet')}</Text>
+                )}
+              </View>
             </View>
           </Section>
         </>}
+
+        {activeSection === 'privacy' && <Section
+          c={colors}
+          styles={styles}
+          title={t('settings.privacy.title')}
+          subtitle={t('settings.privacy.subtitle')}
+        >
+          <TouchableOpacity
+            style={styles.privacyToggle}
+            onPress={() => setProfilePrivacy(current => ({
+              ...current,
+              isPublic: !current.isPublic,
+              shareStats: current.isPublic ? false : current.shareStats,
+            }))}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: profilePrivacy.isPublic }}
+          >
+            <Icon name={profilePrivacy.isPublic ? 'eye-outline' : 'lock-closed-outline'} size={19} color={profilePrivacy.isPublic ? '#1ed760' : colors.textDim} />
+            <Text style={styles.toggleLabel}>{profilePrivacy.isPublic ? t('settings.privacy.public') : t('settings.privacy.private')}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.privacyToggle, !profilePrivacy.isPublic && styles.privacyToggleDisabled]}
+            onPress={() => setProfilePrivacy(current => ({ ...current, shareStats: !current.shareStats }))}
+            disabled={!profilePrivacy.isPublic}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: profilePrivacy.shareStats, disabled: !profilePrivacy.isPublic }}
+          >
+            <Icon name={profilePrivacy.shareStats ? 'checkmark-circle' : 'information-circle-outline'} size={19} color={profilePrivacy.shareStats ? '#1ed760' : colors.textDim} />
+            <Text style={styles.toggleLabel}>{t('settings.privacy.shareStats')}</Text>
+          </TouchableOpacity>
+          {!!privacyError && <Text style={styles.errorText}>{privacyError}</Text>}
+          <View style={styles.spotifyActions}>
+            <TouchableOpacity style={styles.primaryBtn} onPress={saveProfilePrivacy} disabled={privacyBusy}>
+              <Text style={styles.primaryBtnText}>{privacyBusy ? t('settings.privacy.saving') : t('settings.privacy.save')}</Text>
+            </TouchableOpacity>
+            {profilePrivacy.isPublic && (
+              <TouchableOpacity style={styles.secondaryBtn} onPress={shareProfile}>
+                <Text style={styles.secondaryBtnText}>{t('settings.privacy.shareProfile')}</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </Section>}
 
         {/* Logros */}
         {activeSection === 'achievements' && <Section c={colors} styles={styles} subtitle={t('settings.achievements.subtitle')}>
@@ -456,6 +776,75 @@ export default function SettingsScreen({ onLogout }) {
               );
             })
           )}
+        </Section>}
+
+        {activeSection === 'spotify' && <Section
+          c={colors}
+          styles={styles}
+          title="Spotify"
+          subtitle="Vincula tu cuenta e importa playlists como listas privadas de YFitops."
+        >
+          <Text style={styles.rowSub}>
+            {spotifyStatus?.connected
+              ? `Cuenta vinculada${spotifyStatus.spotifyDisplayName ? ` como ${spotifyStatus.spotifyDisplayName}` : ''}.`
+              : 'No hay ninguna cuenta de Spotify vinculada.'}
+          </Text>
+          {!spotifyStatus?.enabled && spotifyStatus?.message
+            ? <Text style={styles.errorText}>{spotifyStatus.message}</Text>
+            : null}
+          {!!spotifyError && <Text style={styles.errorText}>{spotifyError}</Text>}
+          <View style={styles.spotifyActions}>
+            {!spotifyStatus?.connected ? <>
+              <TouchableOpacity style={styles.primaryBtn} onPress={connectSpotify} disabled={spotifyBusy}>
+                <View style={styles.spotifyConnectContent}>
+                  <Icon name="spotify" size={19} />
+                  <Text style={styles.primaryBtnText}>{spotifyBusy ? 'Abriendo Spotify…' : 'Vincular Spotify'}</Text>
+                </View>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.secondaryBtn} onPress={() => {
+                setSpotifyBusy(true);
+                refreshSpotify().catch(error => setSpotifyError(error.message)).finally(() => setSpotifyBusy(false));
+              }} disabled={spotifyBusy}>
+                <Text style={styles.secondaryBtnText}>Actualizar estado</Text>
+              </TouchableOpacity>
+            </> : <>
+              <TouchableOpacity style={styles.secondaryBtn} onPress={() => {
+                setSpotifyBusy(true);
+                refreshSpotify().catch(error => setSpotifyError(error.message)).finally(() => setSpotifyBusy(false));
+              }} disabled={spotifyBusy}>
+                <Text style={styles.secondaryBtnText}>{spotifyBusy ? 'Actualizando…' : 'Actualizar estado'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.secondaryBtn} onPress={disconnectSpotify} disabled={spotifyBusy}>
+                <Text style={styles.secondaryBtnText}>Desvincular</Text>
+              </TouchableOpacity>
+            </>}
+          </View>
+          {spotifyStatus?.connected && spotifyPlaylists.map(playlist => (
+            <View key={playlist.id} style={styles.spotifyPlaylistRow}>
+              {playlist.imageUrl
+                ? <Image source={{ uri: playlist.imageUrl }} style={styles.spotifyPlaylistImage} />
+                : <View style={[styles.spotifyPlaylistImage, styles.spotifyPlaylistPlaceholder]}><Text>♫</Text></View>}
+              <View style={styles.rowMeta}>
+                <Text style={styles.rowName} numberOfLines={2}>{playlist.name}</Text>
+                <Text style={styles.rowSub}>{playlist.trackCount} canciones · {playlist.owner}</Text>
+              </View>
+              <TouchableOpacity style={styles.primaryBtn} onPress={() => importSpotifyPlaylist(playlist)} disabled={spotifyBusy}>
+                <Text style={styles.primaryBtnText}>Importar</Text>
+              </TouchableOpacity>
+            </View>
+          ))}
+          {!!spotifyImportResult?.missingSongs?.length && <>
+            <Text style={styles.sectionSubtitle}>No encontradas ({spotifyImportResult.missingSongs.length}):</Text>
+            {spotifyImportResult.missingSongs.slice(0, 30).map((song, index) => (
+              <Text key={`${song.title}-${index}`} style={styles.rowSub}>
+                • {song.title}{song.artist ? ` — ${song.artist}` : ''}
+              </Text>
+            ))}
+            {spotifyImportResult.missingSongs.length > 30 && <Text style={styles.rowSub}>Y {spotifyImportResult.missingSongs.length - 30} canciones más.</Text>}
+            <TouchableOpacity style={styles.secondaryBtn} onPress={contactMissingSpotifySongs}>
+              <Text style={styles.secondaryBtnText}>Contactar con el administrador</Text>
+            </TouchableOpacity>
+          </>}
         </Section>}
 
         {/* Apariencia */}
@@ -562,10 +951,10 @@ export default function SettingsScreen({ onLogout }) {
             )}
           </View>
 
-          {offlinePlaylists.length > 0 && (
+          {visibleOfflinePlaylists.length > 0 && (
             <>
               <Text style={styles.downloadGroupTitle}>{t('settings.downloads.savedTitle')}</Text>
-              {offlinePlaylists.map(pl => (
+              {visibleOfflinePlaylists.map(pl => (
                 <DownloadedPlaylistRow
                   key={`offline-${pl.id}`}
                   playlist={pl}
@@ -579,23 +968,15 @@ export default function SettingsScreen({ onLogout }) {
             </>
           )}
 
-          {(folderPlaylists.some(pl => !offlinePlaylists.some(saved => saved.id === pl.id))
-            || playlists.some(pl => !offlinePlaylists.some(saved => saved.id === pl.id))) && (
-            <Text style={styles.downloadGroupTitle}>{t('settings.downloads.availableTitle')}</Text>
-          )}
-          {folderPlaylists.length === 0 && playlists.length === 0 && (
+          {availablePlaylists.length > 0 && <Text style={styles.downloadGroupTitle}>{t('settings.downloads.availableTitle')}</Text>}
+          {availablePlaylists.length === 0 && visibleOfflinePlaylists.length === 0 && (
             <View style={styles.downloadEmpty}>
               <Icon name="download-outline" size={28} color={colors.textDim} />
               <Text style={styles.emptyHint}>{t('settings.downloads.none')}</Text>
             </View>
           )}
-          {folderPlaylists.some(pl => !offlinePlaylists.some(saved => saved.id === pl.id)) && <Text style={styles.downloadGroupTitle}>{t('settings.downloads.folders')}</Text>}
-          {folderPlaylists.filter(pl => !offlinePlaylists.some(saved => saved.id === pl.id)).map(pl => (
-            <DownloadableRow key={`f-${pl.id}`} playlist={pl} type="folder" allSongs={songs} isOnline={isOnline} SERVER_URL={SERVER_URL} styles={styles} colors={colors} />
-          ))}
-          {playlists.some(pl => !offlinePlaylists.some(saved => saved.id === pl.id)) && <Text style={styles.downloadGroupTitle}>{t('settings.downloads.playlists')}</Text>}
-          {playlists.filter(pl => !offlinePlaylists.some(saved => saved.id === pl.id)).map(pl => (
-            <DownloadableRow key={`m-${pl.id}`} playlist={pl} type="manual" allSongs={songs} isOnline={isOnline} SERVER_URL={SERVER_URL} styles={styles} colors={colors} />
+          {availablePlaylists.map(pl => (
+            <DownloadableRow key={`m-${pl.id}`} playlist={pl} allSongs={songs} isOnline={isOnline} SERVER_URL={SERVER_URL} styles={styles} colors={colors} />
           ))}
         </Section>}
 
@@ -637,6 +1018,8 @@ const makeStyles = (c) => StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingBottom: 18 },
   headerText: { flex: 1, minWidth: 0 },
   backHeader: { width: 42, height: 42, borderRadius: 21, backgroundColor: c.bg3, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
+  settingsActionButton: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: c.bg3, borderRadius: 18, paddingHorizontal: 10, paddingVertical: 8 },
+  settingsActionText: { color: c.text, fontSize: 12, fontWeight: '700' },
   headerTitle: { fontSize: 32, fontWeight: '800', color: c.text, letterSpacing: -0.6 },
   headerSub: { fontSize: 13, color: c.textDim, marginTop: 4, fontWeight: '500' },
   menuScroll: { flex: 1 },
@@ -655,6 +1038,9 @@ const makeStyles = (c) => StyleSheet.create({
   appLogo: { width: 64, height: 42, borderRadius: 8, backgroundColor: '#080b18' },
   appInfoName: { color: c.textSecondary, fontSize: 13, fontWeight: '700' },
   appInfoVersion: { color: c.textDim, fontSize: 11, marginTop: 2 },
+  updateCheckButton: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#1ed760', borderRadius: 12, paddingHorizontal: 18, paddingVertical: 11, marginTop: 8 },
+  updateCheckButtonDisabled: { opacity: 0.55 },
+  updateCheckButtonText: { color: '#000', fontSize: 13, fontWeight: '800' },
 
   offlineNotice: { marginHorizontal: 12, marginTop: 8, padding: 12, backgroundColor: '#ff555518', borderWidth: 1, borderColor: '#ff555540', borderRadius: 12 },
   offlineNoticeText: { color: '#ff8080', fontSize: 12.5, fontWeight: '600' },
@@ -674,6 +1060,10 @@ const makeStyles = (c) => StyleSheet.create({
 
   primaryBtn: { backgroundColor: '#1ed760', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10 },
   primaryBtnText: { color: '#000', fontWeight: '800', fontSize: 13 },
+  spotifyConnectContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  privacyBio: { minHeight: 100, backgroundColor: c.bg3, borderWidth: 1, borderColor: c.borderStrong, borderRadius: 10, padding: 12, color: c.text, fontSize: 14 },
+  privacyToggle: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44, paddingHorizontal: 10, backgroundColor: c.bg3, borderRadius: 10 },
+  privacyToggleDisabled: { opacity: 0.45 },
   secondaryBtn: { backgroundColor: c.bg3, borderWidth: 1, borderColor: c.borderStrong, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10 },
   secondaryBtnText: { color: c.text, fontWeight: '700', fontSize: 13 },
 
@@ -727,6 +1117,10 @@ const makeStyles = (c) => StyleSheet.create({
   downloadedCardSub: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 5 },
   downloadedRemoveButton: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#ff555510', alignItems: 'center', justifyContent: 'center' },
   downloadCard: { backgroundColor: c.bg3, borderWidth: 1, borderColor: c.borderStrong, borderRadius: 14, padding: 12, gap: 12 },
+  spotifyActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  spotifyPlaylistRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, backgroundColor: c.bg3, borderRadius: 12 },
+  spotifyPlaylistImage: { width: 48, height: 48, borderRadius: 8 },
+  spotifyPlaylistPlaceholder: { backgroundColor: c.bg4, alignItems: 'center', justifyContent: 'center' },
   downloadCardHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   downloadArtwork: { width: 54, height: 54, borderRadius: 10, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
   downloadArtworkImage: { width: '100%', height: '100%' },

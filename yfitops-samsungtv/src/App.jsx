@@ -2,9 +2,8 @@ import React, { useState, useEffect } from 'react';
 import useMusicStore from './store/MusicStore';
 import useSettingsStore from './store/SettingsStore';
 import { useT } from './i18n';
-import { pcVersion, pcChangelog, pcVerify } from './api';
+import { pcVerify } from './api';
 import { useTvNavigation } from './tv/tvNavigation';
-import { useTvBack } from './tv/backStack';
 import LoginScreen from './components/LoginScreen';
 import Sidebar from './components/Sidebar';
 import SongsView from './components/SongsView';
@@ -12,10 +11,10 @@ import FavoritesView from './components/FavoritesView';
 import PlaylistsView from './components/PlaylistsView';
 import SettingsView from './components/SettingsView';
 import PlayerBar from './components/PlayerBar';
+import RadioView from './components/RadioView';
 
-// La versión de la app de TV es fija: aquí no hay proceso Electron que la
-// reporte (viene de package.json / config.xml, ambos en 1.2.0).
-const APP_VERSION = '1.2.0';
+// La versión fija debe mantenerse sincronizada con package.json y config.xml.
+const APP_VERSION = '1.3.0';
 
 // Aviso de "sin conexión" — aparece y desaparece solo, sin recargar nada
 function OfflineBanner() {
@@ -33,15 +32,9 @@ export default function App() {
   const t = useT();
   const [tab, setTab] = useState('songs');
   const [checking, setChecking] = useState(true);
-  const [serverVersion, setServerVersion] = useState(null);
-  const [showChangelog, setShowChangelog] = useState(false);
-  const [changelogNotes, setChangelogNotes] = useState('');
 
   // Activa la navegación por mando (flechas + OK + Atrás) para toda la app.
   useTvNavigation();
-
-  // Cierra el modal de changelog con la tecla Atrás del mando.
-  useTvBack(showChangelog ? () => setShowChangelog(false) : null);
 
   // Inicializar ajustes (tema, foto de perfil, conectividad)
   useEffect(() => {
@@ -78,33 +71,6 @@ export default function App() {
     })();
   }, []);
 
-  // Changelog solo la primera vez que se abre la app, si la versión coincide con el servidor.
-  useEffect(() => {
-    async function checkChangelog() {
-      if (!token) return;
-      try {
-        const server = await pcVersion(token);
-        if (!server?.version) return;
-        setServerVersion(server.version);
-
-        const isFirstRun = !localStorage.getItem('yfitops_first_run');
-        if (isFirstRun) {
-          localStorage.setItem('yfitops_first_run', '1');
-          if (server.version === APP_VERSION) {
-            const changelog = await pcChangelog(token);
-            if (changelog?.notes) {
-              setChangelogNotes(changelog.notes);
-              setShowChangelog(true);
-            }
-          }
-        }
-      } catch {
-        // No interrumpimos el arranque si falla la comprobación de versión.
-      }
-    }
-    checkChangelog();
-  }, [token]);
-
   if (checking) {
     return (
       <div style={{ width: '100vw', height: '100vh', background: 'var(--bg0)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -125,6 +91,7 @@ export default function App() {
     if (tab === 'songs')     return <SongsView />;
     if (tab === 'favorites') return <FavoritesView />;
     if (tab === 'playlists') return <PlaylistsView />;
+    if (tab === 'radio') return <RadioView />;
     if (tab === 'settings')  return <SettingsView appVersion={APP_VERSION} />;
     return null;
   };
@@ -142,22 +109,6 @@ export default function App() {
         </div>
       </div>
 
-      {showChangelog && (
-        <div style={styles.modalOverlay}>
-          <div style={styles.modalBox}>
-            <h2 style={styles.modalTitle}>{t('changelog.title', serverVersion || APP_VERSION)}</h2>
-            <p style={styles.modalText}>{t('changelog.upToDate')}</p>
-            <div style={styles.changelogContent}>
-              {changelogNotes.split('\n').map((line, index) => line.trim() ? (
-                <p key={index} style={styles.changelogLine}>{line.trim()}</p>
-              ) : null)}
-            </div>
-            <button style={styles.primaryBtn} onClick={() => setShowChangelog(false)} autoFocus>
-              {t('common.close')}
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -183,24 +134,4 @@ const styles = {
   content: {
     flex: 1, overflowY: 'auto', overflowX: 'hidden',
   },
-  modalOverlay: {
-    position: 'fixed', inset: 0, background: 'var(--overlay)',
-    display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999,
-  },
-  modalBox: {
-    width: 680, maxWidth: '90%', background: 'var(--bg2)', border: '1px solid var(--border-strong)', borderRadius: 24,
-    padding: 38, boxShadow: '0 24px 60px rgba(0,0,0,0.45)', color: 'var(--text)',
-  },
-  modalTitle: { margin: 0, fontSize: 28, color: 'var(--text)' },
-  modalText: { marginTop: 20, lineHeight: 1.6, color: 'var(--text-secondary)', fontSize: 18 },
-  primaryBtn: {
-    marginTop: 26,
-    background: '#1ed760', color: '#000', border: 'none', borderRadius: 12,
-    padding: '16px 24px', cursor: 'pointer', fontWeight: 700, minWidth: 220, fontSize: 17,
-  },
-  changelogContent: {
-    marginTop: 22, padding: 20, background: 'var(--bg3)', borderRadius: 14, border: '1px solid var(--border)', maxHeight: 380,
-    overflowY: 'auto', whiteSpace: 'pre-wrap', fontSize: 16, color: 'var(--text-secondary)',
-  },
-  changelogLine: { margin: '10px 0' },
 };

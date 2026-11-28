@@ -1,7 +1,7 @@
 import React, { createContext, useState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { Audio, InterruptionModeIOS, InterruptionModeAndroid } from 'expo-av';
 import * as Notifications from 'expo-notifications';
-import { Platform, AppState } from 'react-native';
+import { Alert, Platform, AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import TrackPlayer, {
   AppKilledPlaybackBehavior,
@@ -33,11 +33,23 @@ function updatePlaybackProgress(update) {
   playbackProgressListeners.forEach(listener => listener());
 }
 
+function shuffleSongs(songs) {
+  const shuffled = [...songs];
+  for (let index = shuffled.length - 1; index > 0; index--) {
+    const randomIndex = Math.floor(Math.random() * (index + 1));
+    [shuffled[index], shuffled[randomIndex]] = [shuffled[randomIndex], shuffled[index]];
+  }
+  return shuffled;
+}
+
 export function usePlaybackProgress() {
   return useSyncExternalStore(subscribeToPlaybackProgress, getPlaybackProgress, getPlaybackProgress);
 }
 
 const SERVER_URL = process.env.EXPO_PUBLIC_SERVER_URL || 'https://yfitops.duckdns.org';
+const PLAYLIST_PAGE_SIZE = 50;
+const PLAYLIST_MAX_PAGE_SIZE = 200;
+const NATIVE_QUEUE_AHEAD = 3;
 
 // Caché en disco de la última respuesta buena del servidor. Sin esto, si
 // abres la app sin conexión, la biblioteca/colecciones aparecen vacías
@@ -47,40 +59,66 @@ const SERVER_URL = process.env.EXPO_PUBLIC_SERVER_URL || 'https://yfitops.duckdn
 const CACHE_SONGS = 'yfitops_cache_songs';
 const CACHE_PLAYLISTS = 'yfitops_cache_playlists';
 const CACHE_FOLDER_PLAYLISTS = 'yfitops_cache_folder_playlists';
+const CACHE_SMART_PLAYLISTS = 'yfitops_cache_smart_playlists';
+const CACHE_SMART_SONGS_PREFIX = 'yfitops_cache_smart_songs_';
 const CACHE_FAVORITES = 'yfitops_cache_favorites';
+const CACHE_RECENT_PLAYS = 'yfitops_cache_recent_plays';
+const PLAYBACK_DEVICE_KEY = 'yfitops.playbackDeviceId';
+let playbackDeviceIdPromise;
+
+function getPlaybackDeviceId() {
+  if (!playbackDeviceIdPromise) {
+    playbackDeviceIdPromise = AsyncStorage.getItem(PLAYBACK_DEVICE_KEY).then(async storedId => {
+      if (storedId) return storedId;
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      await AsyncStorage.setItem(PLAYBACK_DEVICE_KEY, id);
+      return id;
+    });
+  }
+  return playbackDeviceIdPromise;
+}
+
+function getTrackPlayerOptions(progressUpdateEventInterval = 1) {
+  return {
+    android: {
+      appKilledPlaybackBehavior: AppKilledPlaybackBehavior.ContinuePlayback,
+      alwaysPauseOnInterruption: true,
+    },
+    capabilities: [
+      Capability.Play,
+      Capability.Pause,
+      Capability.SkipToNext,
+      Capability.SkipToPrevious,
+      Capability.SeekTo,
+    ],
+    notificationCapabilities: [
+      Capability.Play,
+      Capability.Pause,
+      Capability.SkipToNext,
+      Capability.SkipToPrevious,
+      Capability.SeekTo,
+    ],
+    compactCapabilities: [
+      Capability.SkipToPrevious,
+      Capability.Play,
+      Capability.SkipToNext,
+    ],
+    progressUpdateEventInterval,
+  };
+}
 
 let trackPlayerReadyPromise;
 
 async function ensureTrackPlayer() {
   if (!trackPlayerReadyPromise) {
     trackPlayerReadyPromise = (async () => {
-      await TrackPlayer.setupPlayer({ autoHandleInterruptions: true });
-      await TrackPlayer.updateOptions({
-        android: {
-          appKilledPlaybackBehavior: AppKilledPlaybackBehavior.ContinuePlayback,
-          alwaysPauseOnInterruption: true,
-        },
-        capabilities: [
-          Capability.Play,
-          Capability.Pause,
-          Capability.SkipToNext,
-          Capability.SkipToPrevious,
-          Capability.SeekTo,
-        ],
-        notificationCapabilities: [
-          Capability.Play,
-          Capability.Pause,
-          Capability.SkipToNext,
-          Capability.SkipToPrevious,
-          Capability.SeekTo,
-        ],
-        compactCapabilities: [
-          Capability.SkipToPrevious,
-          Capability.Play,
-          Capability.SkipToNext,
-        ],
-        progressUpdateEventInterval: 0.5,
+      await TrackPlayer.setupPlayer({
+        autoHandleInterruptions: true,
+        minBuffer: 2,
+        maxBuffer: 30,
+        playBuffer: 0.75,
       });
+      await TrackPlayer.updateOptions(getTrackPlayerOptions());
     })().catch((error) => {
       trackPlayerReadyPromise = null;
       throw error;
@@ -119,6 +157,12 @@ async function setupNotifications() {
     } catch (e) {
       console.log('notifications:', e.message);
     }
+    return;
+  }
+
+  if (isRadioActiveRef.current) {
+    advancedRef.current = false;
+    await playRadioNext();
     return;
   }
 
@@ -169,15 +213,23 @@ export const MusicProvider = ({ children, token, onLogout }) => {
   const [songs, setSongs]                     = useState([]);
   const [currentSong, setCurrentSong]         = useState(null);
   const [isPlaying, setIsPlaying]             = useState(false);
+  const [isPlaybackPending, setIsPlaybackPending] = useState(false);
   const [favorites, setFavorites]             = useState([]);
+  const [recentPlays, setRecentPlays]         = useState([]);
+  const [profile, setProfile]                 = useState(null);
   const [playlists, setPlaylists]             = useState([]);
   const [isLooping, setIsLooping]             = useState(false);
+  const [isShuffling, setIsShuffling]         = useState(true);
   const [searchQuery, setSearchQuery]         = useState('');
   const [folderPlaylists, setFolderPlaylists] = useState([]);
+  const [smartPlaylists, setSmartPlaylists] = useState([]);
   const [currentIndex, setCurrentIndex]       = useState(0);
   const [currentPlaylist, setCurrentPlaylist] = useState([]);
-  const [activeListeners, setActiveListeners] = useState(0);
   const [queue, setQueue]                     = useState([]); // Cola de reproducción, independiente de currentPlaylist
+  const [isRadioActive, setIsRadioActive] = useState(false);
+  const [radioLoading, setRadioLoading] = useState(false);
+  const [radioError, setRadioError] = useState(null);
+  const [remotePlayback, setRemotePlayback] = useState(null);
 
   const songsRef = useRef(songs);
   const folderPlaylistsRef = useRef(folderPlaylists);
@@ -197,7 +249,11 @@ export const MusicProvider = ({ children, token, onLogout }) => {
 
   const currentIndexRef    = useRef(0);
   const currentPlaylistRef = useRef([]);
+  const sourcePlaylistRef  = useRef([]);
   const isLoopingRef       = useRef(false);
+  const isShufflingRef     = useRef(true);
+  const nativeQueueSessionRef = useRef(null);
+  const nativeRepeatModeRef = useRef(null);
   const currentSongRef     = useRef(null);
   const currentNativeTrackIdRef = useRef(null);
   const isPlayingRef       = useRef(false);
@@ -207,9 +263,34 @@ export const MusicProvider = ({ children, token, onLogout }) => {
   const endTimerRef        = useRef(null);
   const advancedRef        = useRef(false);
   const queueRef           = useRef([]);
+  const isRadioActiveRef   = useRef(false);
+  const radioLoadingRef    = useRef(false);
+  const radioSessionRef    = useRef(0);
+  const radioPrefetchRef   = useRef(null);
   const nativeQueueReadyRef = useRef(null);
+  const nativeQueueRebuildRef = useRef(Promise.resolve());
   const previousPressAtRef = useRef(0);
   const playbackStartingRef = useRef(false);
+  const playbackPendingRef = useRef(false);
+  const pendingPlaybackRequestRef = useRef(null);
+  const cancelledPendingPlaybackRef = useRef(null);
+  const playbackRequestedAtRef = useRef(null);
+  const playbackMetricRecordedRef = useRef(false);
+  const lastPlaybackErrorRef = useRef({ message: '', timestamp: 0 });
+
+  const reportPlaybackError = error => {
+    const message = error?.message || String(error || '');
+    const now = Date.now();
+    if (
+      lastPlaybackErrorRef.current.message === message
+      && now - lastPlaybackErrorRef.current.timestamp < 2000
+    ) return;
+    lastPlaybackErrorRef.current = { message, timestamp: now };
+    Alert.alert(
+      'No se pudo reproducir',
+      message || 'Comprueba tu conexión e inténtalo de nuevo.'
+    );
+  };
 
   // Qué playlist/colección está sonando ahora mismo (si la hay), para que
   // el servidor pueda contar reproducciones por playlist (estadística de
@@ -223,6 +304,7 @@ export const MusicProvider = ({ children, token, onLogout }) => {
   const loadTokenRef       = useRef(0);
 
   useEffect(() => { isLoopingRef.current = isLooping; }, [isLooping]);
+  useEffect(() => { isShufflingRef.current = isShuffling; }, [isShuffling]);
   useEffect(() => { currentSongRef.current = currentSong; }, [currentSong]);
   useEffect(() => { songsRef.current = songs; }, [songs]);
   useEffect(() => { folderPlaylistsRef.current = folderPlaylists; }, [folderPlaylists]);
@@ -237,15 +319,153 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     'Authorization': `Bearer ${tokenRef.current}`,
   });
 
-  // Procesa lo que el heartbeat pueda traer además de "cuántos oyentes hay
-  // ahora": logros nuevos desbloqueados (para la cola de notificaciones) y
-  // el aviso amistoso de "vas muy rápido" del rate limiter (ver
+  const sendPlaybackHeartbeat = async payload => {
+    const deviceId = await getPlaybackDeviceId();
+    const response = await fetch(`${SERVER_URL}/api/heartbeat`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        ...payload,
+        deviceId,
+        deviceType: 'android',
+        positionMs: positionRef.current,
+        durationMs: durationRef.current,
+        song: currentSongRef.current,
+      }),
+    });
+    const data = await response.json();
+    handleHeartbeatExtras(data);
+    return data;
+  };
+
+  const requestRemotePlaybackControl = async action => {
+    if (!remotePlayback) throw new Error('No hay otro dispositivo reproduciendo');
+    const deviceId = await getPlaybackDeviceId();
+    const response = await fetch(`${SERVER_URL}/api/playback/control`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        sourceDeviceId: deviceId,
+        targetDeviceId: remotePlayback.deviceId,
+        action,
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'No se pudo controlar la reproducción');
+    return result;
+  };
+
+  const transferPlaybackHere = () => requestRemotePlaybackControl('transfer');
+
+  const fetchRadioSong = async excludeSongId => {
+    const query = excludeSongId === null || excludeSongId === undefined
+      ? ''
+      : `?excludeId=${encodeURIComponent(String(excludeSongId))}`;
+    const response = await fetch(`${SERVER_URL}/api/radio/next${query}`, { headers: authHeaders() });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'No se pudo obtener una canción para Radio.');
+    return data;
+  };
+
+  const prefetchRadioSong = (excludeSongId, session) => {
+    const record = {
+      session,
+      excludeSongId: String(excludeSongId),
+      promise: fetchRadioSong(excludeSongId),
+    };
+    record.promise.catch(() => {});
+    radioPrefetchRef.current = record;
+  };
+
+  const stopRadio = () => {
+    radioSessionRef.current += 1;
+    radioPrefetchRef.current = null;
+    radioLoadingRef.current = false;
+    isRadioActiveRef.current = false;
+    setIsRadioActive(false);
+    setRadioLoading(false);
+    setRadioError(null);
+    currentPlaylistRef.current = [];
+    sourcePlaylistRef.current = [];
+    setCurrentPlaylist([]);
+    currentIndexRef.current = 0;
+    setCurrentIndex(0);
+  };
+
+  const startRadio = async () => {
+    if (!tokenRef.current) throw new Error('Inicia sesión para escuchar Radio.');
+    const session = ++radioSessionRef.current;
+    radioPrefetchRef.current = null;
+    isRadioActiveRef.current = true;
+    radioLoadingRef.current = true;
+    setIsRadioActive(true);
+    setRadioLoading(true);
+    setRadioError(null);
+    isLoopingRef.current = false;
+    setIsLooping(false);
+    queueRef.current = [];
+    setQueue([]);
+    try {
+      const song = await fetchRadioSong(currentSongRef.current?.id);
+      if (session !== radioSessionRef.current) return;
+      await playSong(song, [song], null, false, false, true);
+      if (session !== radioSessionRef.current) return;
+      radioLoadingRef.current = false;
+      setRadioLoading(false);
+      prefetchRadioSong(song.id, session);
+    } catch (error) {
+      if (session !== radioSessionRef.current) return;
+      radioSessionRef.current += 1;
+      radioPrefetchRef.current = null;
+      radioLoadingRef.current = false;
+      isRadioActiveRef.current = false;
+      setIsRadioActive(false);
+      setRadioLoading(false);
+      setRadioError(error.message || 'No se pudo iniciar Radio.');
+    }
+  };
+
+  const playRadioNext = async () => {
+    if (!isRadioActiveRef.current || radioLoadingRef.current || !tokenRef.current) return;
+    const session = radioSessionRef.current;
+    const currentId = currentSongRef.current?.id;
+    const prefetch = radioPrefetchRef.current;
+    radioPrefetchRef.current = null;
+    radioLoadingRef.current = true;
+    setRadioLoading(true);
+    setRadioError(null);
+    try {
+      const song = prefetch?.session === session && prefetch.excludeSongId === String(currentId)
+        ? await prefetch.promise
+        : await fetchRadioSong(currentId);
+      if (session !== radioSessionRef.current || !isRadioActiveRef.current) return;
+      await playSong(song, [song], null, false, false, true);
+      if (session !== radioSessionRef.current || !isRadioActiveRef.current) return;
+      radioLoadingRef.current = false;
+      setRadioLoading(false);
+      prefetchRadioSong(song.id, session);
+    } catch (error) {
+      if (session !== radioSessionRef.current) return;
+      radioPrefetchRef.current = null;
+      radioLoadingRef.current = false;
+      isRadioActiveRef.current = false;
+      setIsRadioActive(false);
+      setRadioLoading(false);
+      setRadioError(error.message || 'Radio no pudo cargar otra canción.');
+    }
+  };
+
+  // Procesa los extras del heartbeat: logros nuevos desbloqueados (para la
+  // cola de notificaciones) y el aviso amistoso del rate limiter (ver
   // servidor/lib/rateLimit.js). Se llama desde cualquier punto que mande
   // un heartbeat, así que centralizarlo aquí evita tener esta lógica
   // repetida en tres sitios distintos.
   const handleHeartbeatExtras = (data) => {
     if (!data) return;
-    if (typeof data.activeListeners === 'number') setActiveListeners(data.activeListeners);
+    if (Array.isArray(data.recentPlays)) {
+      setRecentPlays(data.recentPlays);
+      writeCache(CACHE_RECENT_PLAYS, data.recentPlays);
+    }
     if (Array.isArray(data.newAchievements) && data.newAchievements.length > 0) {
       setAchievements(prev => prev.map(a => {
         const unlocked = data.newAchievements.find(n => n.id === a.id);
@@ -266,14 +486,11 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     const elapsedMs = Date.now() - playStartTimeRef.current;
     playStartTimeRef.current = null;
     if (elapsedMs < 1000) return;
-    fetch(`${SERVER_URL}/api/heartbeat`, {
-      method: 'POST', headers: authHeaders(),
-      body: JSON.stringify({
+    sendPlaybackHeartbeat({
         songId: songId || currentSongRef.current?.id, isPlaying: false, elapsedMs,
         playlistId: currentPlaylistContextRef.current?.id || null,
         playlistType: currentPlaylistContextRef.current?.type || null,
-      }),
-    }).then(r => r.json()).then(handleHeartbeatExtras).catch(() => {});
+      }).catch(error => console.warn('Could not send playback status:', error.message));
   };
 
   // ── Fuente única de verdad para "está sonando" ────────────────
@@ -298,7 +515,18 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     setIsPlaying(playingNow);
 
     if (Platform.OS === 'android') {
-      if (playingNow) playStartTimeRef.current = Date.now();
+      if (playingNow) {
+        playStartTimeRef.current = Date.now();
+        if (playbackRequestedAtRef.current !== null && !playbackMetricRecordedRef.current) {
+          playbackMetricRecordedRef.current = true;
+          const durationMs = Math.max(0, Date.now() - playbackRequestedAtRef.current);
+          fetch(`${SERVER_URL}/api/performance`, {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({ metricType: 'playback_start', durationMs }),
+          }).catch(error => console.warn('No se pudo registrar el tiempo de inicio de reproducción:', error.message));
+        }
+      }
       updateNotification(currentSongRef.current, playingNow);
       return;
     }
@@ -321,7 +549,8 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     if (isPreloading.current) return;
     const pl  = currentPlaylistRef.current;
     if (pl.length <= 1) return;
-    const nextIdx  = (currentIndexRef.current + 1) % pl.length;
+    const nextIdx = currentIndexRef.current + 1;
+    if (nextIdx >= pl.length) return;
     const nextSong = pl[nextIdx];
     if (nextSongMeta.current?.id === nextSong.id && nextSound.current) return;
     isPreloading.current = true;
@@ -379,20 +608,23 @@ export const MusicProvider = ({ children, token, onLogout }) => {
       return;
     }
 
-    // Canción suelta (sin playlist real) o playlist vacía: no hay
-    // "siguiente" a la que saltar. Antes esto repetía la misma canción
-    // para siempre incluso con el bucle desactivado — ahora simplemente
-    // se detiene, que es el comportamiento esperado.
-    if (pl.length <= 1) {
+    // At the end of a playlist, start another cycle in the selected order.
+    if (pl.length <= 1 || currentIndexRef.current + 1 >= pl.length) {
+      if (sourcePlaylistRef.current.length > 0) {
+        advancedRef.current = false;
+        await startNextPlaylistCycle();
+        return;
+      }
       advancedRef.current = false;
       flushPlayTime(currentSongRef.current?.id);
       isPlayingRef.current = false;
       setIsPlaying(false);
+      playStartTimeRef.current = null;
       setPosition(0);
       updateNotification(currentSongRef.current, false);
       return;
     }
-    const nextIdx  = (currentIndexRef.current + 1) % pl.length;
+    const nextIdx = currentIndexRef.current + 1;
     const nextSong = pl[nextIdx];
 
     flushPlayTime(currentSongRef.current?.id);
@@ -441,14 +673,11 @@ export const MusicProvider = ({ children, token, onLogout }) => {
         // instante de un logro nuevo al avanzar de canción en automático.
         // El contexto de playlist no cambia (seguimos en la misma), así
         // que se reutiliza el que ya había.
-        fetch(`${SERVER_URL}/api/heartbeat`, {
-          method: 'POST', headers: authHeaders(),
-          body: JSON.stringify({
+        sendPlaybackHeartbeat({
             songId: nextSong.id, isPlaying: true, elapsedMs: 0,
             playlistId: currentPlaylistContextRef.current?.id || null,
             playlistType: currentPlaylistContextRef.current?.type || null,
-          }),
-        }).then(r => r.json()).then(handleHeartbeatExtras).catch(() => {});
+          }).catch(error => console.warn('Could not send playback status:', error.message));
 
         const durMs = (nextSong.duration || 0) * 1000;
         durationRef.current = durMs;
@@ -479,11 +708,9 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     let trackPlayerSubscriptions = [];
     if (Platform.OS === 'android') {
       trackPlayerSubscriptions = [
-        TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, async ({ track, index }) => {
-          if (!track) return;
-          const song = [...songsRef.current, ...folderPlaylistsRef.current.flatMap(playlist => playlist.songs || [])]
-            .find(item => String(item.id) === String(track.appSong.id)) || track.appSong;
-          if (!song) return;
+        TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, async ({ track }) => {
+          if (!track?.appSong) return;
+          const song = track.appSong;
 
           const changedTrack = currentNativeTrackIdRef.current !== track.id;
           if (changedTrack) {
@@ -510,58 +737,92 @@ export const MusicProvider = ({ children, token, onLogout }) => {
             durationRef.current = track.duration * 1000;
             setDuration(durationRef.current);
           }
-          const playlistIndex = currentPlaylistRef.current.findIndex(item =>
-            String(item.id) === String(song.id)
-          );
-          if (playlistIndex >= 0) {
-            currentIndexRef.current = playlistIndex;
-            setCurrentIndex(playlistIndex);
-          }
-
-          try {
-            const [nativeQueue, activeIndex] = await Promise.all([
-              TrackPlayer.getQueue(),
-              TrackPlayer.getActiveTrackIndex(),
-            ]);
-            const upcomingSongs = nativeQueue
-              .slice((activeIndex ?? index ?? 0) + 1)
-              .filter(item => item.queueEntryId)
-              .map(item => item.appSong)
-              .filter(Boolean);
-            queueRef.current = upcomingSongs;
-            setQueue(upcomingSongs);
-          } catch (error) {
-            console.error('Could not synchronize the playback queue:', error);
+          if (!track.queueEntryId) {
+            const playlistIndex = currentPlaylistRef.current.findIndex(item =>
+              String(item.id) === String(song.id)
+            );
+            if (playlistIndex >= 0) {
+              currentIndexRef.current = playlistIndex;
+              setCurrentIndex(playlistIndex);
+            }
           }
 
           if (changedTrack) {
-            fetch(`${SERVER_URL}/api/heartbeat`, {
-              method: 'POST', headers: authHeaders(),
-              body: JSON.stringify({
+            const session = nativeQueueSessionRef.current;
+            if (session?.token === loadTokenRef.current) {
+              if (track.queueEntryId) {
+                session.queuedManualIds.delete(track.queueEntryId);
+                const nextQueue = queueRef.current.filter(item =>
+                  item._queueEntryId !== track.queueEntryId
+                );
+                if (nextQueue.length !== queueRef.current.length) {
+                  queueRef.current = nextQueue;
+                  setQueue(nextQueue);
+                }
+              } else {
+                session.queuedPlaylistIds.delete(track.id);
+              }
+              const maintainQueue = async () => {
+                await waitForNativeQueueFill(session);
+                if (
+                  session.token !== loadTokenRef.current
+                  || nativeQueueSessionRef.current !== session
+                ) return;
+                await pruneNativeQueueHistory(session);
+                await fillNativeQueue(session);
+              };
+              maintainQueue().catch(error => {
+                console.error('Could not maintain the upcoming playback queue:', error);
+              });
+            }
+          }
+
+          if (changedTrack) {
+            sendPlaybackHeartbeat({
                 songId: song.id, isPlaying: true, elapsedMs: 0,
                 playlistId: currentPlaylistContextRef.current?.id || null,
                 playlistType: currentPlaylistContextRef.current?.type || null,
-              }),
-            }).then(r => r.json()).then(handleHeartbeatExtras).catch(() => {});
+              }).catch(error => console.warn('Could not send playback status:', error.message));
           }
         }),
         TrackPlayer.addEventListener(Event.PlaybackState, ({ state }) => {
           if (state === TrackPlayerState.Playing) {
             playbackStartingRef.current = false;
+            playbackPendingRef.current = false;
+            pendingPlaybackRequestRef.current = null;
+            cancelledPendingPlaybackRef.current = null;
+            setIsPlaybackPending(false);
             syncPlayingState(true);
           } else if (
             state === TrackPlayerState.Paused
             && !playbackStartingRef.current
           ) {
+            playbackPendingRef.current = false;
+            pendingPlaybackRequestRef.current = null;
+            setIsPlaybackPending(false);
+            syncPlayingState(false);
+          } else if (state === TrackPlayerState.Error) {
+            playbackStartingRef.current = false;
+            playbackPendingRef.current = false;
+            pendingPlaybackRequestRef.current = null;
+            setIsPlaybackPending(false);
             syncPlayingState(false);
           } else if (
-            state === TrackPlayerState.Error
-            || state === TrackPlayerState.Stopped
-            || state === TrackPlayerState.Ended
+            (state === TrackPlayerState.Stopped || state === TrackPlayerState.Ended)
+            && !playbackStartingRef.current
           ) {
-            playbackStartingRef.current = false;
+            setIsPlaybackPending(false);
             syncPlayingState(false);
           }
+        }),
+        TrackPlayer.addEventListener(Event.PlaybackError, error => {
+          playbackStartingRef.current = false;
+          playbackPendingRef.current = false;
+          pendingPlaybackRequestRef.current = null;
+          setIsPlaybackPending(false);
+          syncPlayingState(false);
+          console.error('Android playback failed:', error);
+          reportPlaybackError(error);
         }),
         TrackPlayer.addEventListener(Event.PlaybackProgressUpdated, ({ position: currentPosition, duration: trackDuration }) => {
           positionRef.current = currentPosition * 1000;
@@ -571,11 +832,25 @@ export const MusicProvider = ({ children, token, onLogout }) => {
             setDuration(durationRef.current);
           }
         }),
-        TrackPlayer.addEventListener(Event.PlaybackQueueEnded, () => {
+        TrackPlayer.addEventListener(Event.PlaybackQueueEnded, async () => {
           flushPlayTime(currentSongRef.current?.id);
           playStartTimeRef.current = null;
+          if (isRadioActiveRef.current) {
+            await playRadioNext();
+            return;
+          }
+          if (queueRef.current.length) {
+            const [nextSong, ...remainingQueue] = queueRef.current;
+            queueRef.current = remainingQueue;
+            setQueue(remainingQueue);
+            const playlist = currentPlaylistRef.current;
+            await playSong(nextSong, playlist.length ? playlist : [nextSong], null);
+            return;
+          }
+          if (await startNextPlaylistCycle()) return;
           isPlayingRef.current = false;
           setIsPlaying(false);
+          setIsPlaybackPending(false);
           setPosition(0);
         }),
       ];
@@ -588,45 +863,87 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     // Primero pintamos lo último que sabíamos (funciona sin conexión),
     // y luego intentamos refrescar desde el servidor si hay red.
     (async () => {
-      const [cachedSongs, cachedFavorites, cachedPlaylists, cachedFolders] = await Promise.all([
+      const [cachedSongs, cachedFavorites, cachedPlaylists, cachedFolders, cachedSmartPlaylists, cachedRecentPlays] = await Promise.all([
         readCache(CACHE_SONGS, []),
         readCache(CACHE_FAVORITES, []),
         readCache(CACHE_PLAYLISTS, []),
         readCache(CACHE_FOLDER_PLAYLISTS, []),
+        readCache(CACHE_SMART_PLAYLISTS, []),
+        readCache(CACHE_RECENT_PLAYS, []),
       ]);
       setSongs(cachedSongs);
       setFavorites(cachedFavorites);
       setPlaylists(cachedPlaylists);
       setFolderPlaylists(cachedFolders);
+      setSmartPlaylists(cachedSmartPlaylists);
+      setRecentPlays(cachedRecentPlays);
     })();
 
-    loadFavorites(); loadPlaylists(); fetchSongs(); fetchFolderPlaylists();
+    loadFavorites(); loadPlaylists(); fetchSongs(); fetchFolderPlaylists(); fetchSmartPlaylists(); loadRecentPlays(); loadProfile();
     fetchAchievements(); fetchStats();
 
     const syncInterval = setInterval(() => {
       if (AppState.currentState !== 'active') return;
-      fetchSongs(); loadPlaylists(); fetchFolderPlaylists();
+      fetchSongs(); loadPlaylists(); fetchFolderPlaylists(); fetchSmartPlaylists(); loadRecentPlays(); loadProfile();
     }, 30000);
 
     const heartbeatInterval = setInterval(async () => {
+      if (AppState.currentState !== 'active' && !isPlayingRef.current) return;
       try {
         let elapsedMs = 0;
         if (isPlayingRef.current && playStartTimeRef.current) {
           elapsedMs = Date.now() - playStartTimeRef.current;
           playStartTimeRef.current = Date.now();
         }
-        const res = await fetch(`${SERVER_URL}/api/heartbeat`, {
-          method: 'POST', headers: authHeaders(),
-          body: JSON.stringify({
+        await sendPlaybackHeartbeat({
             songId: currentSongRef.current?.id || null, isPlaying: isPlayingRef.current, elapsedMs,
             playlistId: currentPlaylistContextRef.current?.id || null,
             playlistType: currentPlaylistContextRef.current?.type || null,
-          }),
-        });
-        const data = await res.json();
-        handleHeartbeatExtras(data);
+          });
       } catch {}
     }, 30000);
+
+    let lastRemotePlaybackPoll = 0;
+    let lastRemoteSyncWarning = 0;
+    const syncRemotePlayback = async () => {
+      if (
+        AppState.currentState !== 'active'
+        && !isPlayingRef.current
+        && Date.now() - lastRemotePlaybackPoll < 10000
+      ) return;
+      lastRemotePlaybackPoll = Date.now();
+      try {
+        const deviceId = await getPlaybackDeviceId();
+        const response = await fetch(`${SERVER_URL}/api/playback?deviceId=${encodeURIComponent(deviceId)}`, {
+          headers: authHeaders(),
+        });
+        if (!response.ok) return;
+        const data = await response.json();
+        setRemotePlayback(data.session?.deviceId === deviceId ? null : data.session);
+        const command = data.command;
+        if (!command) return;
+        try {
+          if (command.action === 'pause') await pauseSong();
+          else if (command.action === 'play') await resumeSong();
+          else if (command.action === 'next') await playNext();
+          else if (command.action === 'previous') await playPrevious();
+          else if (command.action === 'transfer') {
+            if (!command.song) throw new Error('No se recibió la canción para transferir');
+            await playSong(command.song, [command.song], null, false, false);
+            if (command.positionMs > 0) await seekTo(command.positionMs);
+          }
+        } catch (error) {
+          reportPlaybackError(error);
+        }
+      } catch (error) {
+        if (Date.now() - lastRemoteSyncWarning >= 30000) {
+          lastRemoteSyncWarning = Date.now();
+          console.warn('Could not refresh playback from other devices:', error.message);
+        }
+      }
+    };
+    syncRemotePlayback();
+    const remotePlaybackInterval = setInterval(syncRemotePlayback, 2000);
 
     // Vigilante de fin de canción: además del evento nativo "didJustFinish"
     // y del temporizador de seguridad, comprobamos el estado real cada 10s.
@@ -645,30 +962,31 @@ export const MusicProvider = ({ children, token, onLogout }) => {
       } catch {}
     }, 10000);
 
-    let progressPollInFlight = false;
-    const nativeProgressInterval = Platform.OS === 'android' ? setInterval(async () => {
-      if (AppState.currentState !== 'active' || !currentSongRef.current || progressPollInFlight) return;
-      progressPollInFlight = true;
-      try {
-        const progress = await TrackPlayer.getProgress();
-        positionRef.current = progress.position * 1000;
-        setPosition(positionRef.current);
-        if (progress.duration > 0) {
-          durationRef.current = progress.duration * 1000;
-          setDuration(durationRef.current);
-        }
-      } catch (error) {
-        console.error('Could not refresh Android playback progress:', error);
-      } finally {
-        progressPollInFlight = false;
-      }
-    }, 500) : null;
-
     // Al minimizar o volver a abrir la app, resincroniza la notificación
     // con el estado real — antes esto no pasaba nunca de forma explícita,
     // así que si algo se había desincronizado (p.ej. tras una interrupción
     // de audio) la notificación se quedaba con datos obsoletos.
     const appStateSub = AppState.addEventListener('change', async (nextState) => {
+      if (Platform.OS === 'android') {
+        try {
+          await ensureTrackPlayer();
+          await TrackPlayer.updateOptions(
+            getTrackPlayerOptions(nextState === 'active' ? 1 : 0),
+          );
+          if (nextState === 'active') {
+            const progress = await TrackPlayer.getProgress();
+            positionRef.current = progress.position * 1000;
+            setPosition(positionRef.current);
+            if (progress.duration > 0) {
+              durationRef.current = progress.duration * 1000;
+              setDuration(durationRef.current);
+            }
+          }
+        } catch (error) {
+          console.error('Could not synchronize Android playback progress:', error);
+        }
+      }
+
       if (nextState === 'active' || nextState === 'background') {
         if (currentSongRef.current) {
           updateNotification(currentSongRef.current, isPlayingRef.current);
@@ -704,8 +1022,8 @@ export const MusicProvider = ({ children, token, onLogout }) => {
       appStateSub.remove();
       clearInterval(syncInterval);
       clearInterval(heartbeatInterval);
+      clearInterval(remotePlaybackInterval);
       if (watchdogInterval) clearInterval(watchdogInterval);
-      if (nativeProgressInterval) clearInterval(nativeProgressInterval);
       if (endTimerRef.current) clearTimeout(endTimerRef.current);
       flushPlayTime(currentSongRef.current?.id);
       sound.current?.unloadAsync().catch(() => {});
@@ -747,6 +1065,48 @@ export const MusicProvider = ({ children, token, onLogout }) => {
       refreshActiveSongMetadata(d);
     } catch {}
   };
+  const loadRecentPlays = async () => {
+    try {
+      const r = await fetch(`${SERVER_URL}/api/history`, { headers: authHeaders() });
+      if (!r.ok) return;
+      const plays = await r.json();
+      if (!Array.isArray(plays)) return;
+      setRecentPlays(plays);
+      writeCache(CACHE_RECENT_PLAYS, plays);
+    } catch {}
+  };
+  const loadProfile = async () => {
+    try {
+      const r = await fetch(`${SERVER_URL}/api/profile`, { headers: authHeaders() });
+      if (r.ok) setProfile(await r.json());
+    } catch {}
+  };
+  const uploadProfileAvatar = async (uri) => {
+    const extension = (uri.split('.').pop() || 'jpg').split('?')[0].toLowerCase();
+    const isPng = extension === 'png';
+    const formData = new FormData();
+    formData.append('avatar', {
+      uri,
+      type: isPng ? 'image/png' : 'image/jpeg',
+      name: isPng ? 'avatar.png' : 'avatar.jpg',
+    });
+    const response = await fetch(`${SERVER_URL}/api/profile/avatar`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenRef.current}` },
+      body: formData,
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'No se pudo subir la foto');
+    setProfile(current => ({ ...(current || {}), ...result }));
+  };
+  const deleteProfileAvatar = async () => {
+    const response = await fetch(`${SERVER_URL}/api/profile/avatar`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    if (!response.ok) throw new Error('No se pudo eliminar la foto de perfil');
+    setProfile(current => ({ ...(current || {}), avatarUrl: null }));
+  };
   const loadFavorites = async () => {
     try {
       const r = await fetch(`${SERVER_URL}/api/favorites`, { headers: authHeaders() });
@@ -758,23 +1118,130 @@ export const MusicProvider = ({ children, token, onLogout }) => {
   const loadPlaylists = async () => {
     try {
       const r = await fetch(`${SERVER_URL}/api/playlists`, { headers: authHeaders() });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = await r.json();
+      if (!Array.isArray(d)) throw new Error('Respuesta de playlists no válida');
       setPlaylists(d);
       writeCache(CACHE_PLAYLISTS, d);
-    } catch {}
+    } catch (error) {
+      console.warn('No se pudieron sincronizar las playlists colaborativas:', error.message);
+    }
   };
-  const fetchListeners = async () => {
-    try { const r = await fetch(`${SERVER_URL}/api/listeners`, { headers: authHeaders() }); const d = await r.json(); setActiveListeners(d.count || 0); } catch {}
-  };
+  useEffect(() => {
+    if (!token) return undefined;
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') loadPlaylists();
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [token]);
   const fetchFolderPlaylists = async () => {
     try {
-      const r = await fetch(`${SERVER_URL}/api/folderplaylists`, { headers: authHeaders() });
+      const r = await fetch(`${SERVER_URL}/api/folderplaylists?includeSongs=false`, { headers: authHeaders() });
+      if (!r.ok) return;
       const d = await r.json();
-      const arr = Array.isArray(d) ? d : [];
+      const source = Array.isArray(d) ? d : Array.isArray(d?.playlists) ? d.playlists : [];
+      const arr = source.map(playlist => ({
+        ...playlist,
+        songCount: playlist.songCount ?? playlist.song_count ?? playlist.totalSongs ?? playlist.count ??
+          (Array.isArray(playlist.songs) ? playlist.songs.length : undefined),
+      }));
       folderPlaylistsRef.current = arr;
       setFolderPlaylists(arr);
       writeCache(CACHE_FOLDER_PLAYLISTS, arr);
-      refreshActiveSongMetadata(arr.flatMap(playlist => playlist.songs || []));
+    } catch {}
+  };
+
+  const fetchFolderPlaylistSongs = async (playlistId, { offset = 0, limit = PLAYLIST_PAGE_SIZE, search = '' } = {}) => {
+    const boundedLimit = Math.min(PLAYLIST_MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(limit) || PLAYLIST_PAGE_SIZE)));
+    const query = new URLSearchParams({ offset: String(offset), limit: String(boundedLimit) });
+    if (search) query.set('search', search);
+    const response = await fetch(
+      `${SERVER_URL}/api/folderplaylists/${encodeURIComponent(playlistId)}/songs?${query.toString()}`,
+      { headers: authHeaders() }
+    );
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    return Array.isArray(data) ? { songs: data, total: null } : {
+      songs: Array.isArray(data?.songs) ? data.songs : Array.isArray(data?.items) ? data.items : [],
+      total: Number.isFinite(Number(data?.total ?? data?.totalCount)) ? Number(data?.total ?? data?.totalCount) : null,
+    };
+  };
+
+  const fetchSmartPlaylists = async () => {
+    try {
+      const response = await fetch(`${SERVER_URL}/api/smart-playlists`, { headers: authHeaders() });
+      if (!response.ok) return null;
+      const data = await response.json();
+      const items = Array.isArray(data) ? data :
+        Array.isArray(data?.playlists) ? data.playlists :
+          Array.isArray(data?.smartPlaylists) ? data.smartPlaylists : [];
+      setSmartPlaylists(items);
+      writeCache(CACHE_SMART_PLAYLISTS, items);
+      return items;
+    } catch { return null; }
+  };
+
+  const fetchSmartPlaylistSongs = async (playlistId, { offset = 0, limit = PLAYLIST_PAGE_SIZE, search = '' } = {}) => {
+    const boundedLimit = Math.min(PLAYLIST_PAGE_SIZE, Math.max(1, Math.floor(Number(limit) || PLAYLIST_PAGE_SIZE)));
+    const query = new URLSearchParams({ offset: String(offset), limit: String(boundedLimit) });
+    if (search) query.set('search', search);
+    const response = await fetch(
+      `${SERVER_URL}/api/smart-playlists/${encodeURIComponent(playlistId)}/songs?${query.toString()}`,
+      { headers: authHeaders() }
+    );
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    return Array.isArray(data) ? { songs: data, total: null } : {
+      songs: Array.isArray(data?.songs) ? data.songs : Array.isArray(data?.items) ? data.items : [],
+      total: Number.isFinite(Number(data?.total ?? data?.totalCount)) ? Number(data?.total ?? data?.totalCount) : null,
+    };
+  };
+
+  const saveSmartPlaylist = async (playlistId, payload) => {
+    const response = await fetch(
+      playlistId
+        ? `${SERVER_URL}/api/smart-playlists/${encodeURIComponent(playlistId)}`
+        : `${SERVER_URL}/api/smart-playlists`,
+      {
+        method: playlistId ? 'PUT' : 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      }
+    );
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    const saved = data?.smartPlaylist || data?.playlist || data;
+    const next = playlistId
+      ? smartPlaylists.map(item => String(item.id) === String(playlistId) ? saved : item)
+      : [...smartPlaylists, saved];
+    setSmartPlaylists(next);
+    writeCache(CACHE_SMART_PLAYLISTS, next);
+    if (playlistId) await clearCachedSmartPlaylistSongs(playlistId);
+    return saved;
+  };
+
+  const deleteSmartPlaylist = async playlistId => {
+    const response = await fetch(`${SERVER_URL}/api/smart-playlists/${encodeURIComponent(playlistId)}`, {
+      method: 'DELETE', headers: authHeaders(),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const next = smartPlaylists.filter(item => String(item.id) !== String(playlistId));
+    setSmartPlaylists(next);
+    writeCache(CACHE_SMART_PLAYLISTS, next);
+    await clearCachedSmartPlaylistSongs(playlistId);
+  };
+
+  const cacheSmartPlaylistSongs = (playlistId, items, search = '') =>
+    writeCache(`${CACHE_SMART_SONGS_PREFIX}${playlistId}_${encodeURIComponent(search || 'all')}`, items);
+
+  const loadCachedSmartPlaylistSongs = (playlistId, search = '') =>
+    readCache(`${CACHE_SMART_SONGS_PREFIX}${playlistId}_${encodeURIComponent(search || 'all')}`, []);
+
+  const clearCachedSmartPlaylistSongs = async playlistId => {
+    try {
+      const prefix = `${CACHE_SMART_SONGS_PREFIX}${playlistId}_`;
+      const keys = await AsyncStorage.getAllKeys();
+      await AsyncStorage.multiRemove(keys.filter(key => key.startsWith(prefix)));
     } catch {}
   };
 
@@ -860,189 +1327,295 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     });
   };
 
-  const syncNativeActiveTrack = async () => {
-    const track = await TrackPlayer.getActiveTrack();
-    if (!track?.appSong) return;
-    const song = [...songsRef.current, ...folderPlaylistsRef.current.flatMap(playlist => playlist.songs || [])]
-      .find(item => String(item.id) === String(track.appSong.id)) || track.appSong;
-    const changedTrack = currentNativeTrackIdRef.current !== track.id;
-    currentNativeTrackIdRef.current = track.id;
-    currentSongRef.current = song;
-    setCurrentSong(song);
-    if (changedTrack) {
-      positionRef.current = 0;
-      setPosition(0);
+  const fillNativeQueue = (session = nativeQueueSessionRef.current) => {
+    if (!session || session.token !== loadTokenRef.current) return Promise.resolve();
+    if (session.fillPromise) return session.fillPromise;
+
+    const queuedCount = session.queuedManualIds.size + session.queuedPlaylistIds.size;
+    const availableSlots = NATIVE_QUEUE_AHEAD - queuedCount;
+    if (availableSlots <= 0) return Promise.resolve();
+
+    const batch = [];
+    for (const queuedSong of queueRef.current) {
+      if (batch.length >= availableSlots) break;
+      if (!queuedSong._queueEntryId || session.queuedManualIds.has(queuedSong._queueEntryId)) continue;
+      batch.push({
+        song: queuedSong,
+        id: `queued-${queuedSong._queueEntryId}`,
+        queueEntryId: queuedSong._queueEntryId,
+      });
     }
-    if (Number.isFinite(track.duration) && track.duration > 0) {
-      durationRef.current = track.duration * 1000;
-      setDuration(durationRef.current);
+
+    let nextPlaylistIndex = session.nextPlaylistIndex;
+    while (batch.length < availableSlots && nextPlaylistIndex < session.playlist.length) {
+      const playlistSong = session.playlist[nextPlaylistIndex];
+      batch.push({
+        song: playlistSong,
+        id: `playlist-${nextPlaylistIndex}-${playlistSong.id}-${session.token}`,
+        queueEntryId: null,
+      });
+      nextPlaylistIndex += 1;
     }
-    const playlistIndex = currentPlaylistRef.current.findIndex(item =>
-      String(item.id) === String(song.id)
-    );
-    if (playlistIndex >= 0) {
-      currentIndexRef.current = playlistIndex;
-      setCurrentIndex(playlistIndex);
+    if (!batch.length) return Promise.resolve();
+
+    const generation = session.generation;
+    let filledSuccessfully = false;
+    const fillPromise = (async () => {
+      try {
+        const nativeTracks = await Promise.all(batch.map(item =>
+          makeNativeTrack(item.song, item.id, item.queueEntryId)
+        ));
+        if (
+          session.token !== loadTokenRef.current
+          || nativeQueueSessionRef.current !== session
+          || session.generation !== generation
+        ) return;
+
+        const validItems = batch.filter(item =>
+          !item.queueEntryId
+          || queueRef.current.some(song => song._queueEntryId === item.queueEntryId)
+        );
+        const validTracks = nativeTracks.filter((_, index) => validItems.includes(batch[index]));
+        if (validTracks.length) await TrackPlayer.add(validTracks);
+
+        if (
+          session.token !== loadTokenRef.current
+          || nativeQueueSessionRef.current !== session
+          || session.generation !== generation
+        ) return;
+
+        for (const item of validItems) {
+          if (item.queueEntryId) {
+            session.queuedManualIds.add(item.queueEntryId);
+          } else {
+            session.queuedPlaylistIds.add(item.id);
+          }
+        }
+        session.nextPlaylistIndex = nextPlaylistIndex;
+        filledSuccessfully = true;
+      } catch (error) {
+        console.error('Could not prepare the upcoming playback queue:', error);
+      }
+    })();
+
+    session.fillPromise = fillPromise;
+    nativeQueueReadyRef.current = fillPromise;
+    const clearFillState = () => {
+      if (session.fillPromise === fillPromise) session.fillPromise = null;
+      if (nativeQueueReadyRef.current === fillPromise) nativeQueueReadyRef.current = null;
+    };
+    fillPromise.then(() => {
+      clearFillState();
+      if (
+        session.token === loadTokenRef.current
+        && nativeQueueSessionRef.current === session
+        && filledSuccessfully
+        && session.queuedManualIds.size + session.queuedPlaylistIds.size < NATIVE_QUEUE_AHEAD
+      ) {
+        fillNativeQueue(session);
+      }
+    }, clearFillState);
+    return fillPromise;
+  };
+
+  const waitForNativeQueueFill = async session => {
+    while (session.fillPromise) {
+      await session.fillPromise.catch(() => {});
     }
   };
 
-  function* getNativeQueueItems(song, playlist, startIndex, queuedSongs) {
-    const now = Date.now();
-    yield { song, queueEntryId: null, id: `current-${now}` };
+  const pruneNativeQueueHistory = async session => {
+    if (session !== nativeQueueSessionRef.current || session.token !== loadTokenRef.current) return;
+    const [tracks, activeIndex] = await Promise.all([
+      TrackPlayer.getQueue(),
+      TrackPlayer.getActiveTrackIndex(),
+    ]);
+    if (
+      activeIndex === undefined
+      || session !== nativeQueueSessionRef.current
+      || session.token !== loadTokenRef.current
+    ) return;
+    const removableIndexes = tracks
+      .map((_, index) => index)
+      .filter(index => index < activeIndex - 1);
+    if (removableIndexes.length) await TrackPlayer.remove(removableIndexes);
+  };
 
-    for (let index = 0; index < queuedSongs.length; index++) {
-      const item = queuedSongs[index];
-      yield {
-        song: item,
-        queueEntryId: item._queueEntryId,
-        id: `queued-${item._queueEntryId || `${now}-${index}`}`,
-      };
-    }
+  const rebuildNativeUpcomingQueue = () => {
+    const rebuildPromise = nativeQueueRebuildRef.current
+      .catch(() => {})
+      .then(async () => {
+        const session = nativeQueueSessionRef.current;
+        if (Platform.OS !== 'android' || !session || session.token !== loadTokenRef.current) return;
+        await waitForNativeQueueFill(session);
+        if (session.token !== loadTokenRef.current || nativeQueueSessionRef.current !== session) return;
 
-    if (playlist.length < 2) return;
-    const selectedIsInPlaylist = String(playlist[startIndex]?.id) === String(song.id);
-    if (selectedIsInPlaylist) {
-      for (let index = startIndex + 1; index < playlist.length; index++) {
-        const item = playlist[index];
-        yield { song: item, queueEntryId: null, id: `playlist-${index}-${item.id}-${now}` };
-      }
-      for (let index = 0; index < startIndex; index++) {
-        const item = playlist[index];
-        yield { song: item, queueEntryId: null, id: `playlist-${index}-${item.id}-${now}` };
-      }
-      return;
-    }
+        const [tracks, activeIndex] = await Promise.all([
+          TrackPlayer.getQueue(),
+          TrackPlayer.getActiveTrackIndex(),
+        ]);
+        if (activeIndex === undefined) return;
+        const keepIndexes = new Set([activeIndex]);
+        if (activeIndex > 0) keepIndexes.add(activeIndex - 1);
+        const removableIndexes = tracks
+          .map((_, index) => index)
+          .filter(index => !keepIndexes.has(index));
+        if (removableIndexes.length) await TrackPlayer.remove(removableIndexes);
 
-    const start = Math.max(-1, Math.min(startIndex, playlist.length - 1));
-    for (let index = start + 1; index < playlist.length; index++) {
-      const item = playlist[index];
-      if (String(item.id) !== String(song.id)) {
-        yield { song: item, queueEntryId: null, id: `playlist-${index}-${item.id}-${now}` };
-      }
-    }
-    for (let index = 0; index <= start; index++) {
-      const item = playlist[index];
-      if (String(item.id) !== String(song.id)) {
-        yield { song: item, queueEntryId: null, id: `playlist-${index}-${item.id}-${now}` };
-      }
-    }
-  }
+        session.queuedManualIds.clear();
+        session.queuedPlaylistIds.clear();
+        session.nextPlaylistIndex = currentIndexRef.current + 1;
+        session.generation += 1;
+        await fillNativeQueue(session);
+      });
+    nativeQueueRebuildRef.current = rebuildPromise;
+    return rebuildPromise;
+  };
 
-  const playSong = async (song, playlist = [], playlistContext = null) => {
+  const playSong = async (
+    song,
+    playlist = [],
+    playlistContext = null,
+    shuffleMode = isShufflingRef.current,
+    preserveSourcePlaylist = false,
+    fromRadio = false
+  ) => {
+    if (!fromRadio && isRadioActiveRef.current) {
+      radioSessionRef.current += 1;
+      radioPrefetchRef.current = null;
+      radioLoadingRef.current = false;
+      isRadioActiveRef.current = false;
+      setIsRadioActive(false);
+      setRadioLoading(false);
+      setRadioError(null);
+    }
+    const sourcePlaylist = Array.isArray(playlist) ? playlist : [];
+    const continuingCurrentPlayback = sourcePlaylist === currentPlaylistRef.current;
+    if (
+      !continuingCurrentPlayback
+      && !preserveSourcePlaylist
+      && sourcePlaylist.length > 0
+      && isShufflingRef.current !== shuffleMode
+    ) {
+      isShufflingRef.current = shuffleMode;
+      setIsShuffling(shuffleMode);
+    }
+    if (!preserveSourcePlaylist && sourcePlaylist !== currentPlaylistRef.current) {
+      sourcePlaylistRef.current = sourcePlaylist;
+    }
+    const sourceIndex = sourcePlaylist.findIndex(item =>
+      String(item.id) === String(song.id)
+    );
+    const startIndex = sourceIndex >= 0
+      ? sourceIndex
+      : Math.max(-1, Math.min(currentIndexRef.current, sourcePlaylist.length - 1));
+    const upcomingSongs = (shuffleMode && !continuingCurrentPlayback && sourceIndex >= 0
+      ? sourcePlaylist.filter(item => String(item.id) !== String(song.id))
+      : sourcePlaylist.slice(startIndex + 1)
+    ).filter(item => String(item.id) !== String(song.id));
+    const playbackPlaylist = sourcePlaylist.length
+      ? [song, ...(shuffleMode ? shuffleSongs(upcomingSongs) : upcomingSongs)]
+      : [song];
+
     if (Platform.OS === 'android') {
       previousPressAtRef.current = 0;
       const myToken = ++loadTokenRef.current;
+      nativeQueueSessionRef.current = null;
+      nativeQueueReadyRef.current = null;
       try {
-        await ensureTrackPlayer();
+        playbackRequestedAtRef.current = Date.now();
+        playbackMetricRecordedRef.current = false;
+        const wasPlaying = isPlayingRef.current;
         flushPlayTime(currentSongRef.current?.id);
+        if (endTimerRef.current) { clearTimeout(endTimerRef.current); endTimerRef.current = null; }
         advancedRef.current = false;
         playbackStartingRef.current = true;
+        playbackPendingRef.current = true;
+        pendingPlaybackRequestRef.current = {
+          song, playlist: playbackPlaylist, playlistContext, shuffleMode,
+          preserveSourcePlaylist, wasPlaying,
+        };
+        cancelledPendingPlaybackRef.current = null;
         setCurrentSong(song);
         currentSongRef.current = song;
-        isPlayingRef.current = true;
-        setIsPlaying(true);
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+        setIsPlaybackPending(true);
         setPosition(0);
         positionRef.current = 0;
         const songDuration = Math.max(0, Number(song.duration) || 0) * 1000;
         setDuration(songDuration);
         durationRef.current = songDuration;
 
-        const playlistIndex = playlist.findIndex(item =>
-          String(item.id) === String(song.id)
-        );
-        const startIndex = playlistIndex >= 0 ? playlistIndex : currentIndexRef.current;
-        const queueItems = getNativeQueueItems(song, playlist, startIndex, queueRef.current);
-        const currentQueueItem = queueItems.next().value;
-        if (loadTokenRef.current !== myToken) return;
+        if (loadTokenRef.current !== myToken || !playbackStartingRef.current) return;
+        await ensureTrackPlayer();
+        if (loadTokenRef.current !== myToken || !playbackStartingRef.current) return;
 
         const currentTrack = await makeNativeTrack(
           song,
-          currentQueueItem.id,
-          currentQueueItem.queueEntryId
+          `current-${myToken}-${Date.now()}`
         );
-        if (loadTokenRef.current !== myToken) return;
+        if (loadTokenRef.current !== myToken || !playbackStartingRef.current) return;
         await TrackPlayer.setQueue([currentTrack]);
-        await TrackPlayer.setRepeatMode(
-          isLoopingRef.current
-            ? RepeatMode.Track
-            : (playlist.length > 1 ? RepeatMode.Queue : RepeatMode.Off)
-        );
+        if (loadTokenRef.current !== myToken || !playbackStartingRef.current) return;
+        const repeatMode = isLoopingRef.current ? RepeatMode.Track : RepeatMode.Off;
+        if (nativeRepeatModeRef.current !== repeatMode) {
+          await TrackPlayer.setRepeatMode(repeatMode);
+          nativeRepeatModeRef.current = repeatMode;
+        }
+        if (loadTokenRef.current !== myToken || !playbackStartingRef.current) return;
         currentNativeTrackIdRef.current = currentTrack.id;
         currentPlaylistContextRef.current = playlistContext;
 
-        if (playlist.length > 0) {
-          setCurrentPlaylist(playlist);
-          const index = playlistIndex >= 0 ? playlistIndex : startIndex;
-          currentIndexRef.current = index;
-          setCurrentIndex(index);
-          currentPlaylistRef.current = playlist;
+        if (sourcePlaylist.length > 0) {
+          setCurrentPlaylist(playbackPlaylist);
+          currentIndexRef.current = 0;
+          setCurrentIndex(0);
+          currentPlaylistRef.current = playbackPlaylist;
         } else {
           currentPlaylistRef.current = [song];
           currentIndexRef.current = 0;
           setCurrentPlaylist([]);
         }
 
+        const nativeQueueSession = {
+          token: myToken,
+          playlist: playbackPlaylist,
+          nextPlaylistIndex: 1,
+          queuedManualIds: new Set(),
+          queuedPlaylistIds: new Set(),
+          fillPromise: null,
+          generation: 0,
+        };
+        nativeQueueSessionRef.current = nativeQueueSession;
+
+        if (loadTokenRef.current !== myToken || !playbackStartingRef.current) return;
+        playbackPendingRef.current = false;
+        pendingPlaybackRequestRef.current = null;
         playStartTimeRef.current = Date.now();
         isPlayingRef.current = true;
         setIsPlaying(true);
+        setIsPlaybackPending(false);
         const playback = TrackPlayer.play();
         updateNotification(song, true);
         await playback;
+        fillNativeQueue(nativeQueueSession);
 
-        fetch(`${SERVER_URL}/api/heartbeat`, {
-          method: 'POST', headers: authHeaders(),
-          body: JSON.stringify({
+        sendPlaybackHeartbeat({
             songId: song.id, isPlaying: true, elapsedMs: 0,
             playlistId: playlistContext?.id || null,
             playlistType: playlistContext?.type || null,
-          }),
-        }).then(r => r.json()).then(handleHeartbeatExtras).catch(() => {});
+          }).catch(error => console.warn('Could not send playback status:', error.message));
 
-        if (queueRef.current.length || playlist.length > 1) {
-          const batchSize = 10;
-          const addNextQueueBatch = async () => {
-            const batch = [];
-            while (batch.length < batchSize) {
-              const nextItem = queueItems.next();
-              if (nextItem.done) break;
-              batch.push(nextItem.value);
-            }
-            if (!batch.length) return false;
-            const tracks = await Promise.all(batch.map(item =>
-              makeNativeTrack(item.song, item.id, item.queueEntryId)
-            ));
-            if (loadTokenRef.current !== myToken) return false;
-            await TrackPlayer.add(tracks);
-            return true;
-          };
-
-          const initialQueueLoad = addNextQueueBatch();
-          nativeQueueReadyRef.current = initialQueueLoad;
-          initialQueueLoad.then(() => {
-            if (nativeQueueReadyRef.current === initialQueueLoad) {
-              nativeQueueReadyRef.current = null;
-            }
-          }, () => {
-            if (nativeQueueReadyRef.current === initialQueueLoad) {
-              nativeQueueReadyRef.current = null;
-            }
-          });
-
-          const queueLoad = (async () => {
-            let hasMoreTracks = await initialQueueLoad;
-            while (hasMoreTracks && loadTokenRef.current === myToken) {
-              await new Promise(resolve => setTimeout(resolve, 0));
-              hasMoreTracks = await addNextQueueBatch();
-            }
-          })();
-          queueLoad.catch(error => {
-            console.error('Could not prepare the upcoming playback queue:', error);
-          });
-        }
       } catch (e) {
+        if (loadTokenRef.current !== myToken) return;
         playbackStartingRef.current = false;
+        playbackPendingRef.current = false;
+        pendingPlaybackRequestRef.current = null;
+        setIsPlaybackPending(false);
         syncPlayingState(false);
         console.error('playSong error:', e);
+        reportPlaybackError(e);
       }
       return;
     }
@@ -1135,20 +1708,17 @@ export const MusicProvider = ({ children, token, onLogout }) => {
       // llamada (no hay ningún listener duplicado que la repita, a
       // diferencia de la app de PC), así que no hay riesgo de contar la
       // misma reproducción dos veces.
-      fetch(`${SERVER_URL}/api/heartbeat`, {
-        method: 'POST', headers: authHeaders(),
-        body: JSON.stringify({
+      sendPlaybackHeartbeat({
           songId: song.id, isPlaying: true, elapsedMs: 0,
           playlistId: playlistContext?.id || null,
           playlistType: playlistContext?.type || null,
-        }),
-      }).then(r => r.json()).then(handleHeartbeatExtras).catch(() => {});
+        }).catch(error => console.warn('Could not send playback status:', error.message));
 
-      if (playlist.length > 0) {
-        setCurrentPlaylist(playlist);
-        const idx = playlist.findIndex(s => s.id === song.id);
-        const si = idx >= 0 ? idx : 0;
-        setCurrentIndex(si); currentIndexRef.current = si; currentPlaylistRef.current = playlist;
+      if (sourcePlaylist.length > 0) {
+        setCurrentPlaylist(playbackPlaylist);
+        setCurrentIndex(0);
+        currentIndexRef.current = 0;
+        currentPlaylistRef.current = playbackPlaylist;
       } else {
         currentPlaylistRef.current = [song]; currentIndexRef.current = 0;
       }
@@ -1160,10 +1730,66 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     }
   };
 
+  const startNextPlaylistCycle = async () => {
+    const sourcePlaylist = sourcePlaylistRef.current;
+    if (!sourcePlaylist.length) return false;
+
+    if (isShufflingRef.current) {
+      const previousSongId = currentSongRef.current?.id;
+      const firstCandidates = sourcePlaylist.filter(song =>
+        String(song.id) !== String(previousSongId)
+      );
+      const firstSong = shuffleSongs(firstCandidates.length ? firstCandidates : sourcePlaylist)[0];
+      const nextSongs = shuffleSongs(sourcePlaylist.filter(song =>
+        String(song.id) !== String(firstSong.id)
+      ));
+      await playSong(firstSong, [firstSong, ...nextSongs], currentPlaylistContextRef.current, false, true);
+    } else {
+      await playSong(sourcePlaylist[0], sourcePlaylist, currentPlaylistContextRef.current, false, true);
+    }
+    return true;
+  };
+
+  const extendCurrentFolderPlayback = async (playlist, playlistContext, activeSongId) => {
+    if (!Array.isArray(playlist) || !playlist.length) return;
+    if (String(currentSongRef.current?.id) !== String(activeSongId)) return;
+    if (currentPlaylistContextRef.current?.id !== playlistContext?.id) return;
+
+    const activeIndex = playlist.findIndex(song => String(song.id) === String(activeSongId));
+    if (activeIndex < 0) return;
+
+    currentPlaylistRef.current = playlist;
+    sourcePlaylistRef.current = playlist;
+    setCurrentPlaylist(playlist);
+    currentIndexRef.current = activeIndex;
+    setCurrentIndex(activeIndex);
+
+    if (Platform.OS !== 'android') return;
+
+    const session = nativeQueueSessionRef.current;
+    if (session?.token === loadTokenRef.current) session.playlist = playlist;
+    await rebuildNativeUpcomingQueue();
+  };
+
   const pauseSong = async () => {
     if (Platform.OS === 'android') {
       previousPressAtRef.current = 0;
+      if (playbackPendingRef.current) {
+        playbackStartingRef.current = false;
+        playbackPendingRef.current = false;
+        cancelledPendingPlaybackRef.current = pendingPlaybackRequestRef.current;
+        pendingPlaybackRequestRef.current = null;
+        setIsPlaybackPending(false);
+        syncPlayingState(false);
+        if (cancelledPendingPlaybackRef.current?.wasPlaying && trackPlayerReadyPromise) {
+          try { await TrackPlayer.pause(); } catch (error) {
+            console.error('Could not pause the music player while cancelling a track:', error);
+          }
+        }
+        return;
+      }
       playbackStartingRef.current = false;
+      setIsPlaybackPending(false);
       syncPlayingState(false);
       try { await TrackPlayer.pause(); } catch (error) {
         console.error('Could not pause the Android music player:', error);
@@ -1183,6 +1809,15 @@ export const MusicProvider = ({ children, token, onLogout }) => {
   const resumeSong = async () => {
     if (Platform.OS === 'android') {
       previousPressAtRef.current = 0;
+      if (cancelledPendingPlaybackRef.current) {
+        const request = cancelledPendingPlaybackRef.current;
+        cancelledPendingPlaybackRef.current = null;
+        await playSong(
+          request.song, request.playlist, request.playlistContext,
+          request.shuffleMode, request.preserveSourcePlaylist
+        );
+        return;
+      }
       playbackStartingRef.current = true;
       syncPlayingState(true);
       try { await TrackPlayer.play(); } catch (error) {
@@ -1202,6 +1837,10 @@ export const MusicProvider = ({ children, token, onLogout }) => {
   };
 
   const playNext = async () => {
+    if (isRadioActiveRef.current) {
+      await playRadioNext();
+      return;
+    }
     if (Platform.OS === 'android') {
       previousPressAtRef.current = 0;
       playbackStartingRef.current = true;
@@ -1213,14 +1852,16 @@ export const MusicProvider = ({ children, token, onLogout }) => {
           skipped = true;
         } catch {
           if (queueReady) {
-            await queueReady;
-            await TrackPlayer.skipToNext();
-            skipped = true;
+            try {
+              await queueReady;
+              await TrackPlayer.skipToNext();
+              skipped = true;
+            } catch {}
           }
         }
         if (skipped) {
           await TrackPlayer.play();
-          await syncNativeActiveTrack();
+          playbackStartingRef.current = false;
           syncPlayingState(true);
           return;
         }
@@ -1229,7 +1870,7 @@ export const MusicProvider = ({ children, token, onLogout }) => {
         const playlist = currentPlaylistRef.current;
         const playlistIndex = currentIndexRef.current;
         const nextSong = queuedSong
-          || (playlist.length > 1 ? playlist[(playlistIndex + 1) % playlist.length] : null);
+          || (playlistIndex + 1 < playlist.length ? playlist[playlistIndex + 1] : null);
         if (nextSong) {
           if (queuedSong) {
             const remainingQueue = queueRef.current.slice(1);
@@ -1237,6 +1878,8 @@ export const MusicProvider = ({ children, token, onLogout }) => {
             setQueue(remainingQueue);
           }
           await playSong(nextSong, playlist.length ? playlist : [nextSong], queuedSong ? null : currentPlaylistContextRef.current);
+        } else {
+          await startNextPlaylistCycle();
         }
         playbackStartingRef.current = false;
       } catch (error) {
@@ -1257,10 +1900,19 @@ export const MusicProvider = ({ children, token, onLogout }) => {
       return;
     }
     const pl = currentPlaylistRef.current;
-    if (pl.length > 0) { const n = (currentIndexRef.current + 1) % pl.length; currentIndexRef.current = n; setCurrentIndex(n); await playSong(pl[n], pl, currentPlaylistContextRef.current); }
+    const nextIndex = currentIndexRef.current + 1;
+    if (nextIndex < pl.length) {
+      currentIndexRef.current = nextIndex;
+      setCurrentIndex(nextIndex);
+      await playSong(pl[nextIndex], pl, currentPlaylistContextRef.current);
+    }
   };
 
   const playPrevious = async () => {
+    if (isRadioActiveRef.current) {
+      await playRadioNext();
+      return;
+    }
     if (Platform.OS === 'android') {
       const now = Date.now();
       const isDoublePress = now - previousPressAtRef.current <= 700;
@@ -1268,15 +1920,10 @@ export const MusicProvider = ({ children, token, onLogout }) => {
       if (isDoublePress) playbackStartingRef.current = true;
       try {
         if (isDoublePress) {
-          const [tracks, activeIndex] = await Promise.all([
-            TrackPlayer.getQueue(),
-            TrackPlayer.getActiveTrackIndex(),
-          ]);
-          if (tracks.length > 1 && activeIndex !== undefined) {
-            const previousIndex = activeIndex > 0 ? activeIndex - 1 : tracks.length - 1;
-            await TrackPlayer.skip(previousIndex);
+          const activeIndex = await TrackPlayer.getActiveTrackIndex();
+          if (activeIndex !== undefined && activeIndex > 0) {
+            await TrackPlayer.skipToPrevious();
             await TrackPlayer.play();
-            await syncNativeActiveTrack();
             syncPlayingState(true);
           } else {
             playbackStartingRef.current = false;
@@ -1307,17 +1954,9 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     setQueue(nextQueue);
 
     if (Platform.OS === 'android' && currentSongRef.current) {
-      (async () => {
-        await ensureTrackPlayer();
-        const tracks = await TrackPlayer.getQueue();
-        const activeIndex = await TrackPlayer.getActiveTrackIndex();
-        let insertIndex = (activeIndex ?? -1) + 1;
-        while (tracks[insertIndex]?.queueEntryId) insertIndex++;
-        await TrackPlayer.add(
-          await makeNativeTrack(queuedSong, `queued-${queuedSong._queueEntryId}`, queuedSong._queueEntryId),
-          insertIndex
-        );
-      })().catch(error => console.error('Could not add the track to playback:', error));
+      rebuildNativeUpcomingQueue().catch(error => {
+        console.error('Could not add the track to playback:', error);
+      });
     }
   };
 
@@ -1331,17 +1970,9 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     setQueue(nextQueue);
 
     if (Platform.OS === 'android' && currentSongRef.current && addedSongs.length) {
-      (async () => {
-        await ensureTrackPlayer();
-        const tracks = await TrackPlayer.getQueue();
-        const activeIndex = await TrackPlayer.getActiveTrackIndex();
-        let insertIndex = (activeIndex ?? -1) + 1;
-        while (tracks[insertIndex]?.queueEntryId) insertIndex++;
-        const nativeTracks = await Promise.all(addedSongs.map(song =>
-          makeNativeTrack(song, `queued-${song._queueEntryId}`, song._queueEntryId)
-        ));
-        await TrackPlayer.add(nativeTracks, insertIndex);
-      })().catch(error => console.error('Could not add tracks to playback:', error));
+      rebuildNativeUpcomingQueue().catch(error => {
+        console.error('Could not add tracks to playback:', error);
+      });
     }
   };
 
@@ -1352,13 +1983,9 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     setQueue(nextQueue);
 
     if (Platform.OS === 'android' && removedSong?._queueEntryId) {
-      (async () => {
-        const tracks = await TrackPlayer.getQueue();
-        const trackIndex = tracks.findIndex(track =>
-          track.queueEntryId === removedSong._queueEntryId
-        );
-        if (trackIndex >= 0) await TrackPlayer.remove(trackIndex);
-      })().catch(error => console.error('Could not remove the queued track:', error));
+      rebuildNativeUpcomingQueue().catch(error => {
+        console.error('Could not remove the queued track:', error);
+      });
     }
   };
 
@@ -1368,15 +1995,9 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     setQueue([]);
 
     if (Platform.OS === 'android' && queueToClear.length) {
-      (async () => {
-        const tracks = await TrackPlayer.getQueue();
-        const activeIndex = await TrackPlayer.getActiveTrackIndex();
-        const indexes = tracks.reduce((result, track, index) => {
-          if (index !== activeIndex && track.queueEntryId) result.push(index);
-          return result;
-        }, []);
-        if (indexes.length) await TrackPlayer.remove(indexes);
-      })().catch(error => console.error('Could not clear the playback queue:', error));
+      rebuildNativeUpcomingQueue().catch(error => {
+        console.error('Could not clear the playback queue:', error);
+      });
     }
   };
 
@@ -1393,21 +2014,9 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     setQueue(nextQueue);
 
     if (Platform.OS === 'android' && currentSongRef.current) {
-      (async () => {
-        const tracks = await TrackPlayer.getQueue();
-        const activeIndex = await TrackPlayer.getActiveTrackIndex();
-        const queuedIndexes = tracks.reduce((result, track, index) => {
-          if (index !== activeIndex && track.queueEntryId) result.push(index);
-          return result;
-        }, []);
-        if (queuedIndexes.length) await TrackPlayer.remove(queuedIndexes);
-        if (nextQueue.length) {
-          const nativeTracks = await Promise.all(nextQueue.map(song =>
-            makeNativeTrack(song, `queued-${song._queueEntryId}`, song._queueEntryId)
-          ));
-          await TrackPlayer.add(nativeTracks, (activeIndex ?? -1) + 1);
-        }
-      })().catch(error => console.error('Could not reorder the playback queue:', error));
+      rebuildNativeUpcomingQueue().catch(error => {
+        console.error('Could not reorder the playback queue:', error);
+      });
     }
   };
 
@@ -1463,13 +2072,21 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     isLoopingRef.current = nextValue;
     setIsLooping(nextValue);
     if (Platform.OS === 'android') {
-      const mode = nextValue
-        ? RepeatMode.Track
-        : (currentPlaylistRef.current.length > 1 ? RepeatMode.Queue : RepeatMode.Off);
-      TrackPlayer.setRepeatMode(mode).catch(error => {
-        console.error('Could not update repeat mode:', error);
-      });
+      const mode = nextValue ? RepeatMode.Track : RepeatMode.Off;
+      if (nativeRepeatModeRef.current !== mode) {
+        nativeRepeatModeRef.current = mode;
+        TrackPlayer.setRepeatMode(mode).catch(error => {
+          nativeRepeatModeRef.current = null;
+          console.error('Could not update repeat mode:', error);
+        });
+      }
     }
+  };
+
+  const toggleShuffle = () => {
+    const nextValue = !isShufflingRef.current;
+    isShufflingRef.current = nextValue;
+    setIsShuffling(nextValue);
   };
 
   const toggleFavorite = async (songId) => {
@@ -1482,23 +2099,99 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     } catch { setFavorites(prev => wasFav ? [...prev, songId] : prev.filter(id => id !== songId)); }
   };
 
-  const createPlaylist = async (name, songIds = [], coverColor = '#1DB954') => {
-    try {
-      const r = await fetch(`${SERVER_URL}/api/playlists`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ name, songs: songIds, coverColor }) });
-      const pl = await r.json(); setPlaylists(prev => [...prev, pl]); return pl;
-    } catch {}
+  const createPlaylist = async (name, songIds = [], coverColor = '#1DB954', visibility = 'private') => {
+    const response = await fetch(`${SERVER_URL}/api/playlists`, {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ name, songs: songIds, coverColor, visibility }),
+    });
+    const playlist = await response.json();
+    if (!response.ok) throw new Error(playlist.error || 'No se pudo crear la playlist');
+    setPlaylists(previous => [...previous, playlist]);
+    return playlist;
   };
 
   const updatePlaylist = async (playlistId, updates) => {
-    try {
-      const r = await fetch(`${SERVER_URL}/api/playlists/${playlistId}`, { method: 'PUT', headers: authHeaders(), body: JSON.stringify(updates) });
-      const u = await r.json(); setPlaylists(prev => prev.map(p => p.id === playlistId ? u : p));
-    } catch {}
+    const response = await fetch(`${SERVER_URL}/api/playlists/${encodeURIComponent(playlistId)}`, {
+      method: 'PUT', headers: authHeaders(), body: JSON.stringify(updates),
+    });
+    const playlist = await response.json();
+    if (!response.ok) throw new Error(playlist.error || 'No se pudo actualizar la playlist');
+    setPlaylists(previous => previous.map(item => item.id === playlistId ? playlist : item));
+    return playlist;
   };
 
-  const deletePlaylist = async (playlistId) => {
-    try { await fetch(`${SERVER_URL}/api/playlists/${playlistId}`, { method: 'DELETE', headers: authHeaders() }); setPlaylists(prev => prev.filter(p => p.id !== playlistId)); } catch {}
+  const deletePlaylist = async playlistId => {
+    const response = await fetch(`${SERVER_URL}/api/playlists/${encodeURIComponent(playlistId)}`, {
+      method: 'DELETE', headers: authHeaders(),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'No se pudo borrar la playlist');
+    setPlaylists(previous => previous.filter(item => item.id !== playlistId));
   };
+
+  const sharePlaylist = async playlistId => {
+    const response = await fetch(`${SERVER_URL}/api/playlists/${encodeURIComponent(playlistId)}/share`, {
+      method: 'POST', headers: authHeaders(),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'No se pudo compartir la playlist');
+    return result;
+  };
+
+  const createCollaboratorInvite = async (playlistId, permission) => {
+    const response = await fetch(`${SERVER_URL}/api/playlists/${encodeURIComponent(playlistId)}/collaborator-invites`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ permission }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'No se pudo crear el enlace de invitación');
+    return result;
+  };
+
+  const addPlaylistCollaborator = async (playlistId, username, permission = 'view') => {
+    const response = await fetch(`${SERVER_URL}/api/playlists/${encodeURIComponent(playlistId)}/collaborators`, {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ username, permission }),
+    });
+    const collaborators = await response.json();
+    if (!response.ok) throw new Error(collaborators.error || 'No se pudo añadir al colaborador');
+    setPlaylists(previous => previous.map(item => item.id === playlistId ? { ...item, collaborators } : item));
+    return collaborators;
+  };
+
+  const removePlaylistCollaborator = async (playlistId, username) => {
+    const response = await fetch(`${SERVER_URL}/api/playlists/${encodeURIComponent(playlistId)}/collaborators/${encodeURIComponent(username)}`, {
+      method: 'DELETE', headers: authHeaders(),
+    });
+    const collaborators = await response.json();
+    if (!response.ok) throw new Error(collaborators.error || 'No se pudo quitar al colaborador');
+    setPlaylists(previous => previous.map(item => item.id === playlistId ? { ...item, collaborators } : item));
+    return collaborators;
+  };
+
+  const uploadPlaylistCover = (playlistId, uri) => new Promise((resolve, reject) => {
+    const formData = new FormData();
+    formData.append('cover', { uri: decodeURIComponent(uri), type: 'image/jpeg', name: 'playlist-cover.jpg' });
+    const request = new XMLHttpRequest();
+    request.open('POST', `${SERVER_URL}/api/playlists/${encodeURIComponent(playlistId)}/cover`);
+    request.setRequestHeader('Authorization', `Bearer ${token}`);
+    request.onload = () => {
+      let result;
+      try { result = JSON.parse(request.responseText); }
+      catch { reject(new Error('Respuesta inválida')); return; }
+      if (request.status < 200 || request.status >= 300) {
+        reject(new Error(result.error || `Error al subir la portada: ${request.status}`));
+        return;
+      }
+      setPlaylists(previous => previous.map(item => item.id === playlistId ? { ...item, coverUrl: result.coverUrl } : item));
+      resolve(result);
+    };
+    request.onerror = () => reject(new Error('Error de red al subir la portada'));
+    request.ontimeout = () => reject(new Error('Tiempo agotado al subir la portada'));
+    request.timeout = 60000;
+    request.send(formData);
+  });
 
   const uploadSong = (uri, filename) => new Promise((resolve, reject) => {
     const ext = filename.split('.').pop().toLowerCase();
@@ -1528,6 +2221,9 @@ export const MusicProvider = ({ children, token, onLogout }) => {
         if (endTimerRef.current) { clearTimeout(endTimerRef.current); endTimerRef.current = null; }
         if (Platform.OS === 'android') {
           await TrackPlayer.reset();
+          nativeQueueSessionRef.current = null;
+          nativeQueueReadyRef.current = null;
+          nativeRepeatModeRef.current = null;
           currentNativeTrackIdRef.current = null;
           queueRef.current = [];
           setQueue([]);
@@ -1608,13 +2304,21 @@ export const MusicProvider = ({ children, token, onLogout }) => {
 
   return (
     <MusicContext.Provider value={{
-      songs, currentSong, isPlaying, favorites, playlists,
-      isLooping, searchQuery, setSearchQuery, setPosition, currentPlaylist, currentIndex,
+      songs, currentSong, isPlaying, isPlaybackPending, remotePlayback, favorites, recentPlays, profile, playlists, token,
+      isLooping, isShuffling, toggleShuffle, searchQuery, setSearchQuery, setPosition, currentPlaylist, currentIndex,
       playSong, pauseSong, resumeSong, playNext, playPrevious, seekTo, toggleLoop,
-      toggleFavorite, createPlaylist, updatePlaylist, deletePlaylist,
-      uploadSong, deleteSong, updateSong, uploadCover, fetchSongs, loadPlaylists, syncSongs,
-      getFilteredSongs, getAllSongs, SERVER_URL, onLogout, activeListeners, fetchListeners,
-      folderPlaylists, fetchFolderPlaylists,
+      requestRemotePlaybackControl, transferPlaybackHere,
+      isRadioActive, radioLoading, radioError, startRadio, stopRadio,
+      extendCurrentFolderPlayback,
+      toggleFavorite, createPlaylist, updatePlaylist, deletePlaylist, sharePlaylist, createCollaboratorInvite,
+      addPlaylistCollaborator, removePlaylistCollaborator, uploadPlaylistCover,
+      uploadSong, deleteSong, updateSong, uploadCover, fetchSongs, loadPlaylists, loadRecentPlays, syncSongs,
+      loadProfile, uploadProfileAvatar, deleteProfileAvatar,
+      getFilteredSongs, getAllSongs, SERVER_URL, onLogout,
+      folderPlaylists, fetchFolderPlaylists, fetchFolderPlaylistSongs,
+      smartPlaylists, fetchSmartPlaylists, fetchSmartPlaylistSongs,
+      saveSmartPlaylist, deleteSmartPlaylist, cacheSmartPlaylistSongs,
+      loadCachedSmartPlaylistSongs, clearCachedSmartPlaylistSongs,
       queue, addToQueue, addManyToQueue, removeFromQueue, clearQueue, moveQueueItem, playFromQueue,
       achievements, achievementsLoading, stats, statsLoading, fetchAchievements, fetchStats, claimAchievement,
       achievementToasts, dismissAchievementToast, rateLimitWarning, dismissRateLimitWarning,

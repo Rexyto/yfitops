@@ -5,9 +5,10 @@ import { useT } from '../i18n';
 import logo from '../../public/logo.png';
 
 const TAB_KEYS = [
-  { key: 'songs',     labelKey: 'nav.songs',     icon: '⊞' },
+  { key: 'songs',     labelKey: 'nav.search',    icon: '⌕' },
   { key: 'favorites', labelKey: 'nav.favorites', icon: '♥' },
   { key: 'playlists', labelKey: 'nav.playlists', icon: '☰' },
+  { key: 'radio', labelKey: 'radio.title', icon: '◉' },
   { key: 'settings',  labelKey: 'nav.settings',  icon: '⚙' },
 ];
 

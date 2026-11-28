@@ -1,20 +1,25 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { shallow } from 'zustand/shallow';
 import useMusicStore from '../store/MusicStore';
 import useSettingsStore, { THEMES } from '../store/SettingsStore';
 import { useT } from '../i18n';
-import { SERVER_URL } from '../api';
+import { writeClipboardText } from '../utils/clipboard';
+
+function SpotifyLogo({ size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="12" fill="#1ED760" />
+      <path d="M5.2 8.8c4.4-1.3 9.5-.8 13.5 1.3M6.3 12c3.6-1 7.9-.6 11.1 1.1M7.2 15.1c2.8-.7 5.8-.4 8.2.9" fill="none" stroke="#07110A" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
+import { pcFetchAllFolderPlaylistSongs, PUBLIC_WEB_URL, SERVER_URL } from '../api';
 
 const fmtTotal = (secs) => {
   if (!secs) return null;
   const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60);
   return h > 0 ? `${h}h ${m}min` : `${m} min`;
 };
-
-function resolveSongsForPlaylist(playlist, type, allSongs) {
-  if (type === 'folder') return playlist.songs || [];
-  return allSongs.filter(s => playlist.songs?.includes(s.id));
-}
 
 const SECTION_IDS = ['appearance', 'system', 'downloads', 'storage', 'credits', 'version'];
 
@@ -32,7 +37,7 @@ const Section = React.forwardRef(function Section({ title, subtitle, children },
 });
 
 // ── Fila de descarga de una playlist ────────────────────────
-function DownloadableRow({ playlist, type, allSongs, isOnline }) {
+function DownloadableRow({ playlist, type, allSongs, isOnline, token }) {
   const t = useT();
   const {
     isPlaylistDownloaded, downloadPlaylist, removeOfflinePlaylist,
@@ -42,18 +47,30 @@ function DownloadableRow({ playlist, type, allSongs, isOnline }) {
   const downloaded = isPlaylistDownloaded(playlist.id);
   const downloading = downloadingIds.includes(playlist.id);
   const progress = downloadProgress[playlist.id];
-  const count = playlist.songs?.length ?? 0;
+  const count = type === 'folder' ? (playlist.songCount ?? 0) : (playlist.songs?.length ?? 0);
+  const [loadingSongs, setLoadingSongs] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const color = playlist.coverColor || '#1ed760';
   const cover = playlist.coverUrl ? `${SERVER_URL}${playlist.coverUrl}` : null;
 
-  const handleDownload = () => {
-    const resolved = resolveSongsForPlaylist(playlist, type, allSongs)
-      .map(s => ({ ...s, _fullUrl: `${SERVER_URL}${s.url}` }));
-    if (resolved.length === 0) return;
-    downloadPlaylist(
-      { id: playlist.id, name: playlist.name, type, coverColor: playlist.coverColor, coverUrl: playlist.coverUrl, totalDuration: playlist.totalDuration },
-      resolved,
-    );
+  const handleDownload = async () => {
+    setLoadingSongs(true);
+    setLoadError(false);
+    try {
+      const songs = type === 'folder'
+        ? await pcFetchAllFolderPlaylistSongs(token, playlist.id)
+        : allSongs.filter(song => playlist.songs?.includes(song.id));
+      const resolved = songs.map(song => ({ ...song, _fullUrl: `${SERVER_URL}${song.url}` }));
+      if (resolved.length === 0) return;
+      downloadPlaylist(
+        { id: playlist.id, name: playlist.name, type, coverColor: playlist.coverColor, coverUrl: playlist.coverUrl, totalDuration: playlist.totalDuration },
+        resolved,
+      );
+    } catch {
+      setLoadError(true);
+    } finally {
+      setLoadingSongs(false);
+    }
   };
 
   return (
@@ -78,22 +95,26 @@ function DownloadableRow({ playlist, type, allSongs, isOnline }) {
           </button>
         </div>
       ) : (
-        <button
-          style={{ ...styles.downloadBtn, ...(isOnline ? {} : styles.downloadBtnDisabled) }}
-          onClick={handleDownload}
-          disabled={!isOnline || count === 0}
-          title={!isOnline ? t('settings.downloads.offlineTooltip') : undefined}
-        >
-          {t('settings.downloads.download')}
-        </button>
+        <>
+          <button
+            type="button"
+            style={{ ...styles.downloadBtn, ...(isOnline ? {} : styles.downloadBtnDisabled) }}
+            onClick={handleDownload}
+            disabled={!isOnline || count === 0 || loadingSongs}
+            title={!isOnline ? t('settings.downloads.offlineTooltip') : undefined}
+          >
+            {loadingSongs ? t('playlists.loading') : t('settings.downloads.download')}
+          </button>
+          {loadError && <span role="alert" style={styles.rowSub}>{t('playlists.loadError')}</span>}
+        </>
       )}
     </div>
   );
 }
 
 export default function SettingsView({ appVersion }) {
-  const { playlists, folderPlaylists, songs } = useMusicStore(
-    state => ({ playlists: state.playlists, folderPlaylists: state.folderPlaylists, songs: state.songs }),
+  const { playlists, folderPlaylists, songs, token, profile } = useMusicStore(
+    state => ({ playlists: state.playlists, folderPlaylists: state.folderPlaylists, songs: state.songs, token: state.token, profile: state.profile }),
     shallow
   );
   const {
@@ -105,6 +126,147 @@ export default function SettingsView({ appVersion }) {
 
   const [clearing, setClearing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [spotifyStatus, setSpotifyStatus] = useState(null);
+  const [spotifyPlaylists, setSpotifyPlaylists] = useState([]);
+  const [spotifyImportResult, setSpotifyImportResult] = useState(null);
+  const [spotifyBusy, setSpotifyBusy] = useState(false);
+  const [spotifyError, setSpotifyError] = useState('');
+  const [profilePrivacy, setProfilePrivacy] = useState({ bio: '', isPublic: false, shareStats: false });
+  const [privacyError, setPrivacyError] = useState('');
+  const [privacyBusy, setPrivacyBusy] = useState(false);
+
+  const spotifyRequest = async (endpoint, options = {}) => {
+    const response = await fetch(`${SERVER_URL}/pc/spotify/${endpoint}`, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        ...(options.headers || {}),
+      },
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'No se pudo completar la operación de Spotify');
+    return data;
+  };
+
+  useEffect(() => {
+    if (!token) return undefined;
+    let cancelled = false;
+    fetch(`${SERVER_URL}/pc/profile`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(async response => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || t('settings.privacy.loadError'));
+        if (!cancelled) setProfilePrivacy({
+          bio: data.bio || '',
+          isPublic: Boolean(data.isPublic),
+          shareStats: Boolean(data.shareStats),
+        });
+      })
+      .catch(error => { if (!cancelled) setPrivacyError(error.message); });
+    return () => { cancelled = true; };
+  }, [token, t]);
+
+  const saveProfilePrivacy = async () => {
+    setPrivacyBusy(true);
+    setPrivacyError('');
+    try {
+      const response = await fetch(`${SERVER_URL}/pc/profile`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(profilePrivacy),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || t('settings.privacy.saveError'));
+      setProfilePrivacy(current => ({ ...current, ...data }));
+      useMusicStore.setState(state => ({ profile: { ...(state.profile || {}), ...data } }));
+    } catch (error) {
+      setPrivacyError(error.message || t('settings.privacy.saveError'));
+    } finally {
+      setPrivacyBusy(false);
+    }
+  };
+
+  const shareProfile = async () => {
+    if (!profile?.username || !profilePrivacy.isPublic) return;
+    const url = `${PUBLIC_WEB_URL}/profile/${encodeURIComponent(profile.username)}`;
+    try {
+      await writeClipboardText(url);
+      window.alert(t('settings.privacy.copied', url));
+    } catch (error) {
+      setPrivacyError(error.message || t('settings.privacy.shareError'));
+    }
+  };
+
+  const refreshSpotify = async () => {
+    const status = await spotifyRequest('status');
+    setSpotifyStatus(status);
+    setSpotifyPlaylists(status.connected && status.configured ? await spotifyRequest('playlists') : []);
+  };
+
+  useEffect(() => {
+    if (!token) return;
+    refreshSpotify().catch(error => setSpotifyError(error.message));
+  }, [token]);
+
+  const connectSpotify = async () => {
+    setSpotifyBusy(true);
+    setSpotifyError('');
+    try {
+      const { authorizationUrl } = await spotifyRequest('connect', { method: 'POST', body: '{}' });
+      await window.electronAPI?.openExternal(authorizationUrl);
+      setSpotifyError('Autoriza YFitops en el navegador; después vuelve aquí y pulsa «Actualizar estado».');
+    } catch (error) {
+      setSpotifyError(error.message);
+    } finally {
+      setSpotifyBusy(false);
+    }
+  };
+
+  const importSpotifyPlaylist = async playlist => {
+    setSpotifyBusy(true);
+    setSpotifyError('');
+    setSpotifyImportResult(null);
+    try {
+      const result = await spotifyRequest('import', {
+        method: 'POST',
+        body: JSON.stringify({ playlistId: playlist.id }),
+      });
+      setSpotifyImportResult(result);
+      await useMusicStore.getState().fetchAll(token);
+      setSpotifyError(`«${result.playlistName}» importada como playlist privada (${result.importedSongs} canciones).`);
+      if (result.truncated) setSpotifyError('La playlist supera el límite de 5.000 canciones; se importó solo la primera parte.');
+    } catch (error) {
+      setSpotifyError(error.message);
+    } finally {
+      setSpotifyBusy(false);
+    }
+  };
+
+  const disconnectSpotify = async () => {
+    if (!window.confirm('¿Desvincular Spotify? Las playlists ya importadas se conservarán.')) return;
+    setSpotifyBusy(true);
+    try {
+      await spotifyRequest('disconnect', { method: 'DELETE' });
+      setSpotifyStatus(current => ({ ...current, connected: false, spotifyDisplayName: null }));
+      setSpotifyPlaylists([]);
+      setSpotifyError('Spotify desvinculado. Las playlists de YFitops se conservaron.');
+    } catch (error) {
+      setSpotifyError(error.message);
+    } finally {
+      setSpotifyBusy(false);
+    }
+  };
+
+  const contactMissingSpotifySongs = async () => {
+    if (!spotifyImportResult?.missingSongs?.length) return;
+    const missingLines = spotifyImportResult.missingSongs
+      .map(song => `* ${song.title}${song.artist ? ` — ${song.artist}` : ''}`)
+      .join('\n');
+    const body = `Hola!\n\nNo pudimos encontrar estas canciones:\n${missingLines}\n\n¿Podrían agregarlas a YFitops, por favor?\n\nSaludos.`;
+    const email = encodeURIComponent(spotifyImportResult.contactEmail).replace(/%40/gi, '@');
+    const url = `mailto:${email}?subject=${encodeURIComponent('Canciones no encontradas en YFitops')}&body=${encodeURIComponent(body)}`;
+    await window.electronAPI?.openExternal(url);
+  };
 
   const sectionRefs = React.useRef({});
   const scrollTo = (id) => sectionRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -119,6 +281,8 @@ export default function SettingsView({ appVersion }) {
 
   const INDEX = [
     { id: 'appearance', icon: '🎨', label: t('settings.index.appearance') },
+    { id: 'spotify', icon: 'spotify', label: 'Vincular Spotify' },
+    { id: 'privacy', icon: '🔒', label: t('settings.index.privacy') },
     { id: 'system', icon: '🖥️', label: t('settings.index.system') },
     { id: 'downloads', icon: '⬇️', label: t('settings.index.downloads') },
     { id: 'storage', icon: '💾', label: t('settings.index.storage') },
@@ -142,13 +306,116 @@ export default function SettingsView({ appVersion }) {
         <nav style={styles.indexNav}>
           {INDEX.map(item => (
             <button key={item.id} style={styles.indexItem} onClick={() => scrollTo(item.id)}>
-              <span style={styles.indexIcon}>{item.icon}</span>
+              <span style={styles.indexIcon}>{item.id === 'spotify' ? <SpotifyLogo /> : item.icon}</span>
               <span>{item.label}</span>
             </button>
           ))}
         </nav>
 
         <div style={styles.sectionsCol}>
+          <Section
+            ref={el => (sectionRefs.current.spotify = el)}
+            title="Vincular Spotify"
+            subtitle="Importa playlists como listas privadas de YFitops; solo se añaden canciones de la biblioteca global."
+          >
+            <div style={styles.toggleRow}>
+              <div>
+                <span style={styles.toggleLabel}>
+                  {spotifyStatus?.connected
+                    ? `Cuenta vinculada${spotifyStatus.spotifyDisplayName ? ` como ${spotifyStatus.spotifyDisplayName}` : ''}`
+                    : 'No hay una cuenta de Spotify vinculada'}
+                </span>
+                {!spotifyStatus?.enabled && spotifyStatus?.message && <p style={styles.toggleHint}>{spotifyStatus.message}</p>}
+              </div>
+              {!spotifyStatus?.connected
+                ? <div style={styles.rowActions}>
+                  <button style={styles.downloadBtn} onClick={connectSpotify} disabled={spotifyBusy}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><SpotifyLogo size={17} />{spotifyBusy ? 'Abriendo…' : 'Vincular'}</span>
+                  </button>
+                  <button style={styles.downloadBtn} onClick={() => {
+                    setSpotifyBusy(true);
+                    refreshSpotify().catch(error => setSpotifyError(error.message)).finally(() => setSpotifyBusy(false));
+                  }} disabled={spotifyBusy}>Actualizar estado</button>
+                </div>
+                : <div style={styles.rowActions}>
+                  <button style={styles.downloadBtn} onClick={() => {
+                    setSpotifyBusy(true);
+                    refreshSpotify().catch(error => setSpotifyError(error.message)).finally(() => setSpotifyBusy(false));
+                  }} disabled={spotifyBusy}>Actualizar estado</button>
+                  <button style={styles.dangerBtn} onClick={disconnectSpotify} disabled={spotifyBusy}>Desvincular</button>
+                </div>}
+            </div>
+            {spotifyError && <p role="status" style={styles.toggleHint}>{spotifyError}</p>}
+            {spotifyStatus?.connected && spotifyPlaylists.map(playlist => (
+              <div key={playlist.id} style={styles.row}>
+                {playlist.imageUrl && <img src={playlist.imageUrl} alt="" style={styles.rowCoverImg} />}
+                <div style={styles.rowMeta}>
+                  <span style={styles.rowName}>{playlist.name}</span>
+                  <span style={styles.rowSub}>{playlist.trackCount} canciones · {playlist.owner}</span>
+                </div>
+                <button
+                  style={styles.downloadBtn}
+                  onClick={() => importSpotifyPlaylist(playlist)}
+                  disabled={spotifyBusy}
+                >
+                  {spotifyBusy ? 'Importando…' : 'Importar'}
+                </button>
+              </div>
+            ))}
+            {spotifyImportResult?.missingSongs?.length > 0 && <>
+              <p style={styles.toggleHint}>No encontradas ({spotifyImportResult.missingSongs.length}):</p>
+              <ul style={{ maxHeight: 220, overflow: 'auto', color: 'var(--text-dim)', paddingLeft: 22 }}>
+                {spotifyImportResult.missingSongs.slice(0, 40).map((song, index) => (
+                  <li key={`${song.title}-${index}`}>{song.title}{song.artist ? ` — ${song.artist}` : ''}</li>
+                ))}
+              </ul>
+              <button style={styles.downloadBtn} onClick={contactMissingSpotifySongs}>Contactar con el administrador</button>
+            </>}
+          </Section>
+
+          <Section
+            ref={el => (sectionRefs.current.privacy = el)}
+            title={t('settings.privacy.title')}
+            subtitle={t('settings.privacy.subtitle')}
+          >
+            <textarea
+              style={styles.privacyBio}
+              value={profilePrivacy.bio}
+              onChange={event => setProfilePrivacy(current => ({ ...current, bio: event.target.value }))}
+              placeholder={t('settings.privacy.bio')}
+              maxLength={500}
+              rows={4}
+            />
+            <label style={styles.privacyToggle}>
+              <input
+                type="checkbox"
+                checked={profilePrivacy.isPublic}
+                onChange={event => setProfilePrivacy(current => ({
+                  ...current,
+                  isPublic: event.target.checked,
+                  shareStats: event.target.checked ? current.shareStats : false,
+                }))}
+              />
+              {profilePrivacy.isPublic ? t('settings.privacy.public') : t('settings.privacy.private')}
+            </label>
+            <label style={{ ...styles.privacyToggle, opacity: profilePrivacy.isPublic ? 1 : 0.5 }}>
+              <input
+                type="checkbox"
+                checked={profilePrivacy.shareStats}
+                disabled={!profilePrivacy.isPublic}
+                onChange={event => setProfilePrivacy(current => ({ ...current, shareStats: event.target.checked }))}
+              />
+              {t('settings.privacy.shareStats')}
+            </label>
+            {privacyError && <p role="alert" style={styles.toggleHint}>{privacyError}</p>}
+            <div style={styles.rowActions}>
+              <button style={styles.downloadBtn} onClick={saveProfilePrivacy} disabled={privacyBusy}>
+                {privacyBusy ? t('settings.privacy.saving') : t('settings.privacy.save')}
+              </button>
+              {profilePrivacy.isPublic && <button style={styles.downloadBtn} onClick={shareProfile}>{t('settings.privacy.shareProfile')}</button>}
+            </div>
+          </Section>
+
           {/* Apariencia */}
           <Section
             ref={el => (sectionRefs.current.appearance = el)}
@@ -232,10 +499,10 @@ export default function SettingsView({ appVersion }) {
               <p style={styles.emptyHint}>{t('settings.downloads.none')}</p>
             )}
             {folderPlaylists.map(pl => (
-              <DownloadableRow key={`f-${pl.id}`} playlist={pl} type="folder" allSongs={songs} isOnline={isOnline} />
+              <DownloadableRow key={`f-${pl.id}`} playlist={pl} type="folder" allSongs={songs} isOnline={isOnline} token={token} />
             ))}
             {playlists.map(pl => (
-              <DownloadableRow key={`m-${pl.id}`} playlist={pl} type="manual" allSongs={songs} isOnline={isOnline} />
+              <DownloadableRow key={`m-${pl.id}`} playlist={pl} type="manual" allSongs={songs} isOnline={isOnline} token={token} />
             ))}
           </Section>
 
@@ -327,6 +594,8 @@ const styles = {
   toggleRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 },
   toggleLabel: { color: 'var(--text)', fontSize: 14, fontWeight: 700 },
   toggleHint: { color: 'var(--text-dim)', fontSize: 12, margin: '2px 0 0' },
+  privacyBio: { width: '100%', resize: 'vertical', boxSizing: 'border-box', minHeight: 100, padding: 12, color: 'var(--text)', background: 'var(--bg3)', border: '1px solid var(--border-strong)', borderRadius: 10, font: 'inherit' },
+  privacyToggle: { display: 'flex', alignItems: 'center', gap: 10, color: 'var(--text)', fontSize: 14 },
   switch: {
     width: 46, height: 26, borderRadius: 20, background: 'var(--bg4)', border: '1px solid var(--border-strong)',
     position: 'relative', cursor: 'pointer', flexShrink: 0, padding: 0,
