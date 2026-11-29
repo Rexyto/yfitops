@@ -21,7 +21,7 @@ export const CANCIONES_DIR = GLOBAL_SONGS_DIR;
 export const PORTADAS_DIR = path.join(ROOT_DIR, 'portadas');
 export const PLAYLIST_COVERS_DIR = path.join(PORTADAS_DIR, 'portadas_playlist');
 export const PROFILE_COVERS_DIR = path.join(PORTADAS_DIR, 'portadas_perfil');
-export const CONTACTO = process.env.CONTACTO || 'rexy_130@yahoo.com';
+export const CONTACTO = process.env.CONTACTO || 'example@example.com';
 export const SERVER_URL = (process.env.SERVER_URL || 'https://yfitops.duckdns.org').replace(/\/+$/, '');
 export const PUBLIC_WEB_URL = 'https://yfitops.duckdns.org';
 export const SPOTIFY_ENABLED = process.env.SPOTIFY_ENABLED === 'true';

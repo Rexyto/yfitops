@@ -608,7 +608,7 @@ function PersonalStatsPage() {
     },
     {
       icon: '▤',
-      label: 'PLAYLIST VIRTUAL MÁS ESCUCHADA',
+      label: 'PLAYLIST MÁS ESCUCHADA',
       name: stats.mostPlayedPlaylist?.name,
       detail: 'Tu colección personal',
       plays: stats.mostPlayedPlaylist?.playCount,
@@ -676,7 +676,7 @@ function PersonalStatsPage() {
             </article>
           ))}
         </div>
-        <p className="personal-stats-footnote">Las playlists mostradas corresponden a tus colecciones virtuales; el historial antiguo se conserva.</p>
+        <p className="personal-stats-footnote">Las playlists mostradas corresponden a tus colecciones personales; el historial antiguo se conserva.</p>
       </section>
 
       <section className="personal-stats-chart">

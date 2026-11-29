@@ -368,7 +368,7 @@ Al arrancar, sincroniza canciones y carpetas sin búsquedas externas de portadas
 
 El panel web se compila desde `servidor/web` y se sirve junto con el backend. El inicio de sesión normal está en `/login` y lleva a todos los usuarios, incluidos los superadministradores, a su espacio personal en `/home`. La consola para superadministradores está en `/panel-admin`; sus rutas son `/panel-admin/playlists`, `/panel-admin/estadisticas`, `/panel-admin/usuarios`, `/panel-admin/apis`, `/panel-admin/logros`, `/panel-admin/versiones`, `/panel-admin/avisos` y `/panel-admin/tareas`. Cada vista se puede abrir directamente o recargar sin volver al resumen. El acceso desde el inicio de sesión normal no cambia el destino: para entrar en la consola hay que abrir el panel de administración. El servidor aplica la autorización de superadministrador también en las rutas API, no solo en la interfaz.
 
-La web pública incluye la página de estado (`/status`), con disponibilidad, avisos e historial de actualizaciones, además de la política de privacidad (`/privacy`) y los términos y condiciones (`/terms`). El inicio ofrece acceso directo a la cuenta y al estado del servicio.
+La web pública incluye la página de estado (`/status`), con disponibilidad, avisos e historial de actualizaciones, además de la política de privacidad (`/privacy`) y los términos y condiciones (`/terms`). El contacto de privacidad se carga desde la variable `CONTACTO` de cada instalación; si no se configura, se muestra una dirección de ejemplo que el operador debe sustituir. El inicio ofrece acceso directo a la cuenta y al estado del servicio. El área autenticada muestra la foto de perfil sincronizada con la cuenta, capitaliza la primera letra del nombre y enlaza desde el logotipo a la portada pública; su pie incluye también privacidad y términos.
 
 La consola incluye:
 
@@ -1051,6 +1051,8 @@ Android y PC sincronizan el dispositivo activo mediante `GET /api/playback` o `G
 ### Contraseñas temporales y rendimiento
 
 Desde el panel se crean usuarios indicando solo su nombre; el servidor genera una clave temporal aleatoria y la muestra una sola vez. El botón de restablecimiento hace lo mismo e invalida las sesiones existentes. La persona debe cambiar la clave antes de usar cualquiera de las tres apps. La contraseña nueva requiere 12–128 caracteres, no admite espacios, exige 3 de 4 grupos (minúsculas, mayúsculas, números y símbolos), y debe confirmarse; el formulario permite mostrarla u ocultarla.
+
+La eliminación de una cuenta requiere una confirmación integrada en el panel y borra sus playlists, favoritos, historial, estadísticas, logros, perfil y datos de colaboración asociados. También intenta eliminar su foto y portadas propias. Un administrador no puede eliminar la cuenta con la que tiene la sesión abierta. La política de privacidad explica que las solicitudes de baja se tramitan con quien administra la instalación.
 
 La sección **Estadísticas → Tiempos de uso y rendimiento** muestra subidas (solicitud completa del panel), descargas de audio (respuesta del servidor) y tiempo hasta empezar a escuchar (medido por Android, PC y TV). Las muestras se agrupan por día/plataforma y se eliminan al arrancar y cada hora cuando superan 30 días; no guardan usuario, IP ni canción. También existe una vista de 7 días.
 

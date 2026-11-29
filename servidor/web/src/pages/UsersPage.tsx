@@ -30,6 +30,18 @@ export default function UsersPage({ user }: UsersPageProps) {
   const [statsFor, setStatsFor] = useState<User | null>(null);
   const [stats, setStats] = useState<UserStats | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteWarning, setDeleteWarning] = useState('');
+
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !deleting) setDeleteTarget(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [deleteTarget, deleting]);
 
   useEffect(() => {
     fetch('/web/users')
@@ -89,12 +101,27 @@ export default function UsersPage({ user }: UsersPageProps) {
     }
   };
 
-  const handleDelete = async (userId: string) => {
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setError('');
+    setDeleteWarning('');
     try {
-      const res = await fetch(`/web/users/${userId}`, { method: 'DELETE' });
-      if (res.ok) setUsers(prev => prev.filter(u => u.id !== userId));
-    } catch {
-      setError('Error al eliminar usuario');
+      const response = await fetch(`/web/users/${encodeURIComponent(deleteTarget.id)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'No se pudo eliminar el usuario');
+      setUsers(prev => prev.filter(item => item.id !== deleteTarget.id));
+      setDeleteTarget(null);
+      if (Array.isArray(data.cleanupWarnings) && data.cleanupWarnings.length > 0) {
+        setDeleteWarning('La cuenta se eliminó, pero no se pudieron borrar algunos archivos asociados. Revisa los registros del servidor.');
+      }
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Error al eliminar usuario');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -124,6 +151,7 @@ export default function UsersPage({ user }: UsersPageProps) {
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
+      {deleteWarning && <div className="alert alert-error" role="status">{deleteWarning}</div>}
 
       <div className="card" style={{ marginBottom: '1.5rem' }}>
         <div className="card-title">Nuevo usuario</div>
@@ -236,7 +264,9 @@ export default function UsersPage({ user }: UsersPageProps) {
                     </button>
                     <button
                       className="btn btn-danger"
-                      onClick={() => handleDelete(u.id)}
+                      onClick={() => setDeleteTarget(u)}
+                      disabled={u.username.toLocaleLowerCase() === user.username.toLocaleLowerCase()}
+                      title={u.username.toLocaleLowerCase() === user.username.toLocaleLowerCase() ? 'No puedes eliminar tu propia cuenta' : undefined}
                       style={{ padding: '0.4rem 0.9rem', fontSize: '0.78rem' }}
                     >
                       Eliminar
@@ -260,6 +290,40 @@ export default function UsersPage({ user }: UsersPageProps) {
             <div className="admin-metadata-actions">
               <button type="button" className="btn btn-secondary" onClick={copyTemporaryPassword}>Copiar</button>
               <button type="button" className="btn btn-primary" onClick={() => setTemporaryCredential(null)}>Hecho</button>
+            </div>
+          </section>
+        </div>
+      )}
+      {deleteTarget && (
+        <div
+          className="admin-modal-backdrop"
+          role="presentation"
+          onMouseDown={event => {
+            if (event.target === event.currentTarget && !deleting) setDeleteTarget(null);
+          }}
+        >
+          <section className="admin-metadata-modal account-delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-account-title">
+            <div className="account-delete-eyebrow">YFITOPS · ACCIÓN IRREVERSIBLE</div>
+            <div className="account-delete-icon" aria-hidden="true">!</div>
+            <h3 id="delete-account-title">¿Estás seguro?</h3>
+            <p>
+              Al aceptar eliminarás toda la información de este usuario
+              (<strong>{deleteTarget.username}</strong>), incluidas sus playlists,
+              favoritos, historial, estadísticas y perfil. Esta acción no se puede deshacer.
+            </p>
+            <div className="admin-metadata-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                autoFocus
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+              >
+                Cancelar
+              </button>
+              <button type="button" className="btn btn-danger" disabled={deleting} onClick={handleDelete}>
+                {deleting ? 'Eliminando...' : 'Sí, estoy seguro'}
+              </button>
             </div>
           </section>
         </div>

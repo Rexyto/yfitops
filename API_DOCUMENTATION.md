@@ -1178,13 +1178,23 @@ No requiere sesión; recibe `username`, `currentPassword`, `newPassword` y `conf
 
 No requiere una sesión válida; elimina la cookie si existe.
 
+#### `GET /web/public-config`
+
+No requiere sesión. Devuelve únicamente los datos públicos de contacto configurados por el operador:
+
+```json
+{ "contactEmail": "admin@example.com" }
+```
+
+La respuesta no se almacena en caché.
+
 #### `GET /web/me`
 
 ```json
-{ "username": "admin", "role": "superadmin" }
+{ "username": "admin", "role": "superadmin", "avatarUrl": "/portadas/portadas_perfil/uuid.webp" }
 ```
 
-`401` si falta o expiró la cookie.
+`avatarUrl` es `null` si no hay foto de perfil. La respuesta no se almacena en caché. `401` si falta o expiró la cookie.
 
 ---
 
@@ -1295,7 +1305,7 @@ Requiere rol `superadmin`; no acepta body. Genera una nueva contraseña temporal
 
 > Requiere rol `superadmin`.
 
-Devuelve `{ "success": true }`, `404` si no existe el usuario o `403` sin rol administrativo. Elimina también los datos asociados a esa cuenta.
+Devuelve `{ "success": true, "cleanupWarnings": [] }`. Elimina la cuenta y sus datos asociados, incluidos playlists propias, favoritos, perfiles, historial, estadísticas, logros, sesiones de Spotify, datos de colaboración e invitaciones. También intenta borrar las fotos de perfil y portadas propias; los nombres de archivos que no se hayan podido borrar se devuelven en `cleanupWarnings`. La cuenta del administrador conectado no se puede eliminar desde su propia sesión (`409`). `404` si no existe el usuario o `403` sin rol administrativo.
 
 ---
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { capitalizeFirstCharacter } from '../utils/formatUsername';
 
 interface HomePageProps {
   user: { username: string; role: 'superadmin' | 'user' };
@@ -45,7 +46,7 @@ export default function HomePage({ user }: HomePageProps) {
       <section className="home-hero">
         <div className="home-hero-copy">
           <span className="home-eyebrow">TU ESPACIO PERSONAL</span>
-          <h1>Qué gusto verte,<br /><span>{user.username}</span></h1>
+          <h1>Qué gusto verte,<br /><span>{capitalizeFirstCharacter(user.username)}</span></h1>
           <p>Tu música, tus descubrimientos y todo lo que has escuchado, reunido en un solo lugar.</p>
           <Link className="home-primary-link" to="/stats">
             Ver mis estadísticas <span aria-hidden="true">→</span>

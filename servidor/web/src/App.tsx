@@ -23,6 +23,7 @@ import SpotifyPage from './pages/SpotifyPage';
 interface User {
   username: string;
   role: 'superadmin' | 'user';
+  avatarUrl?: string | null;
 }
 
 function ProtectedRoute({

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 const sections = [
@@ -9,17 +9,33 @@ const sections = [
   ['destinatarios', 'Acceso y destinatarios'],
   ['conservacion', 'Conservación'],
   ['derechos', 'Tus derechos'],
+  ['eliminacion', 'Eliminación de cuenta'],
   ['seguridad', 'Seguridad'],
   ['cambios', 'Cambios en esta política'],
 ];
 
 export default function PrivacyPage() {
+  const [contactEmail, setContactEmail] = useState<string | null>(null);
+  const [contactError, setContactError] = useState(false);
+
   useEffect(() => {
     const previousTitle = document.title;
     document.title = 'Política de privacidad | YFitops';
     return () => {
       document.title = previousTitle;
     };
+  }, []);
+
+  useEffect(() => {
+    fetch('/web/public-config')
+      .then(response => response.ok ? response.json() : Promise.reject(new Error('No se pudo cargar el contacto')))
+      .then(data => {
+        if (typeof data.contactEmail !== 'string' || !data.contactEmail.trim()) {
+          throw new Error('No hay un contacto configurado');
+        }
+        setContactEmail(data.contactEmail.trim());
+      })
+      .catch(() => setContactError(true));
   }, []);
 
   return (
@@ -30,7 +46,7 @@ export default function PrivacyPage() {
           Aquí explicamos qué información puede tratar YFitops, para qué se
           utiliza y cómo puedes ejercer tus derechos. La política describe el
           funcionamiento de esta instancia y debe leerse junto con los
-          <Link to="/terms"> términos y condiciones</Link>.
+          {' '}<Link to="/terms">términos y condiciones</Link>.
         </p>
         <div className="legal-meta">
           <span><strong>Última actualización</strong> 2 de noviembre de 2026</span>
@@ -76,13 +92,15 @@ export default function PrivacyPage() {
               es quien debe atender tus consultas de privacidad.
             </p>
             <p>
-              Para esta instalación, puedes iniciar una consulta desde el
-              <a href="https://github.com/Rexyto" target="_blank" rel="noreferrer">
-                perfil público del creador
-              </a>
-              , enlazado también en el pie de página. Si quien administra el
-              servicio es otra persona, solicita sus datos de contacto
-              directamente al administrador.
+              Para contactar con quien administra esta instalación, escribe a{' '}
+              {contactEmail ? (
+                <a href={`mailto:${contactEmail}`}>{contactEmail}</a>
+              ) : contactError ? (
+                'No se pudo cargar el contacto de esta instalación.'
+              ) : (
+                'Cargando contacto...'
+              )}
+              {' '}Si es otra persona quien administra tu instalación, solicita sus datos de contacto directamente.
             </p>
           </section>
 
@@ -194,10 +212,8 @@ export default function PrivacyPage() {
               un plazo único aplicable a todas las instalaciones.
             </p>
             <p>
-              Puedes pedir la eliminación de tu cuenta y de los datos asociados
-              al administrador. La eliminación puede estar sujeta a obligaciones
-              legales y a los plazos necesarios para que las copias de seguridad
-              se sobrescriban.
+              Consulta la sección <a href="#eliminacion">Eliminación de cuenta</a>
+              {' '}para saber cómo solicitar la baja.
             </p>
           </section>
 
@@ -219,14 +235,40 @@ export default function PrivacyPage() {
             </p>
           </section>
 
+          <section id="eliminacion" className="legal-section">
+            <h2>Eliminación de cuenta</h2>
+            <p>
+              Solo quien administra la instalación puede dar de baja una cuenta.
+              Para solicitarlo, contacta con la administración en{' '}
+              {contactEmail ? (
+                <a href={`mailto:${contactEmail}`}>{contactEmail}</a>
+              ) : contactError ? (
+                'el contacto configurado por quien administra esta instalación'
+              ) : (
+                'el contacto de esta instalación'
+              )}
+              . La baja elimina la cuenta y los datos asociados, como playlists,
+              favoritos, historial, estadísticas y perfil, salvo los datos que
+              deban conservarse por una obligación legal. Las copias de
+              seguridad pueden tardar en sobrescribirse.
+            </p>
+          </section>
+
           <section id="seguridad" className="legal-section">
             <h2>Seguridad</h2>
             <p>
               El operador debe limitar el acceso administrativo y mantener
               actualizados el servidor y sus dependencias. Ningún sistema
               conectado a Internet puede garantizar seguridad absoluta. Usa una
-              contraseña única y avisa al administrador si sospechas que una
-              cuenta o sesión está comprometida.
+              contraseña única, no la compartas con personas desconocidas y
+              guárdala de forma segura para no olvidarla. Si pierdes el acceso,
+              contacta con el administrador: puede restablecer la contraseña.
+              El usuario es responsable de proteger sus credenciales. En la
+              medida permitida por la ley, el operador no responde por pérdidas
+              de información causadas por la configuración o disponibilidad de
+              esta instalación; conserva copias de cualquier dato importante.
+              Avisa al administrador si sospechas que una cuenta o sesión está
+              comprometida.
             </p>
           </section>
 
@@ -246,7 +288,7 @@ export default function PrivacyPage() {
             <p>
               ¿Tienes dudas sobre el uso de tus datos? Consulta primero al
               administrador de tu instancia. También puedes revisar los
-              <Link to="/terms"> términos y condiciones</Link>.
+              {' '}<Link to="/terms">términos y condiciones</Link>.
             </p>
           </div>
         </div>

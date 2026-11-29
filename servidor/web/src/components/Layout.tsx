@@ -1,9 +1,11 @@
 import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { capitalizeFirstCharacter } from '../utils/formatUsername';
 
 interface User {
   username: string;
   role: 'superadmin' | 'user';
+  avatarUrl?: string | null;
 }
 
 const HomeIcon = () => (
@@ -78,6 +80,23 @@ export default function Layout({
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl ?? null);
+
+  useEffect(() => {
+    setAvatarUrl(user.avatarUrl ?? null);
+    if (user.avatarUrl !== undefined) return;
+
+    let active = true;
+    fetch('/web/me', { credentials: 'include' })
+      .then(response => response.ok ? response.json() : Promise.reject(new Error('No se pudo cargar el perfil')))
+      .then(profile => {
+        if (active) setAvatarUrl(typeof profile.avatarUrl === 'string' ? profile.avatarUrl : null);
+      })
+      .catch(error => {
+        if (active) console.error('[WEB] No se pudo cargar la foto de perfil:', error);
+      });
+    return () => { active = false; };
+  }, [user.username, user.avatarUrl]);
 
   const nav = [
     { path: '/home', label: 'Inicio', icon: HomeIcon },
@@ -95,10 +114,10 @@ export default function Layout({
       {/* SIDEBAR */}
       <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="sidebar-header">
-          <div className="sidebar-logo">
+          <Link to="/" className="sidebar-logo" onClick={() => setSidebarOpen(false)}>
             <img src="/logo.png" alt="YFitops Logo" style={{ height: '28px', width: 'auto', marginRight: '8px' }} />
             YFitops
-          </div>
+          </Link>
         </div>
 
         <nav className="sidebar-nav">
@@ -119,9 +138,13 @@ export default function Layout({
           })}
 
           <div className="sidebar-account">
-            <span className="sidebar-account-avatar" aria-hidden="true">{user.username.slice(0, 1).toLocaleUpperCase()}</span>
+            {avatarUrl ? (
+              <img className="sidebar-account-avatar" src={avatarUrl} alt={`Foto de perfil de ${capitalizeFirstCharacter(user.username)}`} />
+            ) : (
+              <span className="sidebar-account-avatar" aria-hidden="true">{Array.from(user.username)[0] || ''}</span>
+            )}
             <span className="sidebar-account-copy">
-              <strong>{user.username}</strong>
+              <strong>{capitalizeFirstCharacter(user.username)}</strong>
               <small>{user.role === 'superadmin' ? 'Administrador' : 'Cuenta personal'}</small>
             </span>
           </div>
@@ -152,6 +175,19 @@ export default function Layout({
 
         {/* 👇 ESTO ES CLAVE */}
         <Outlet />
+        <footer className="public-footer layout-footer">
+          <div className="public-footer-links">
+            <Link to="/">YFitops</Link>
+            <Link to="/privacy">Política de Privacidad</Link>
+            <Link to="/terms">Términos de Uso</Link>
+          </div>
+          <div>
+            Creado por{' '}
+            <a className="credit-link" href="https://github.com/Rexyto" target="_blank" rel="noreferrer">
+              Rexy
+            </a>
+          </div>
+        </footer>
       </main>
 
     </div>

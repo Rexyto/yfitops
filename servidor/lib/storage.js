@@ -184,8 +184,86 @@ export async function writeUsers(users) {
 
     console.log(`[STORAGE] ${users.length} usuarios guardados`);
   } catch (error) {
-    await connection.rollback().catch(() => {});
+    await connection.rollback().catch(rollbackError => {
+      console.error('[STORAGE] No se pudo revertir el guardado de usuarios:', rollbackError.message);
+    });
     console.error('[STORAGE] Error guardando usuarios:', error.message);
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function deleteUserAccount(userId) {
+  const pool = await getConnection();
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+
+    const [userRows] = await connection.execute(
+      'SELECT id FROM users WHERE id = ? FOR UPDATE',
+      [userId]
+    );
+    if (!userRows.length) {
+      await connection.rollback();
+      return null;
+    }
+
+    const [playlistRows] = await connection.execute(
+      'SELECT id FROM playlists WHERE user_id = ? FOR UPDATE',
+      [userId]
+    );
+    const playlistIds = playlistRows.map(row => row.id);
+    const [folderImportRows] = await connection.execute(
+      'SELECT folder_playlist_id FROM folder_playlist_imports WHERE user_id = ? FOR UPDATE',
+      [userId]
+    );
+    const playlistClause = playlistIds.length
+      ? ` OR playlist_id IN (${playlistIds.map(() => '?').join(', ')})`
+      : '';
+    const playlistParams = playlistIds;
+
+    await connection.execute(
+      `DELETE FROM playlist_collaborator_invites WHERE created_by = ?${playlistClause}`,
+      [userId, ...playlistParams]
+    );
+    await connection.execute(
+      `DELETE FROM playlist_collaborators WHERE user_id = ?${playlistClause}`,
+      [userId, ...playlistParams]
+    );
+    await connection.execute(
+      `DELETE FROM playlist_shared_imports WHERE user_id = ?${playlistClause}`,
+      [userId, ...playlistParams]
+    );
+    if (playlistIds.length) {
+      await connection.execute(
+        `DELETE FROM playlist_access WHERE playlist_id IN (${playlistIds.map(() => '?').join(', ')})`,
+        playlistIds
+      );
+    }
+    await connection.execute('DELETE FROM user_profiles WHERE user_id = ?', [userId]);
+    await connection.execute('DELETE FROM user_play_history WHERE user_id = ?', [userId]);
+    for (const folderImport of folderImportRows) {
+      await connection.execute(
+        `UPDATE folder_playlists
+         SET source = 'folder', updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+        [folderImport.folder_playlist_id]
+      );
+    }
+
+    const [deletedRows] = await connection.execute('DELETE FROM users WHERE id = ?', [userId]);
+    if (deletedRows.affectedRows !== 1) {
+      throw new Error('No se pudo eliminar el registro de usuario');
+    }
+
+    await connection.commit();
+    return { userId: userRows[0].id, playlistIds };
+  } catch (error) {
+    await connection.rollback().catch(rollbackError => {
+      console.error('[STORAGE] No se pudo revertir la eliminación de la cuenta:', rollbackError.message);
+    });
+    console.error('[STORAGE] Error eliminando la cuenta:', error.message);
     throw error;
   } finally {
     connection.release();

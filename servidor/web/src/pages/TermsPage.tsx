@@ -85,14 +85,19 @@ export default function TermsPage() {
             <h2>Cuenta y acceso</h2>
             <ul>
               <li>Mantén tu contraseña y cualquier token de acceso en secreto.</li>
-              <li>No prestes ni compartas tu cuenta con personas no autorizadas.</li>
-              <li>Utiliza datos correctos y avisa al administrador si pierdes el acceso o sospechas un uso no autorizado.</li>
+              <li>No prestes ni compartas tu cuenta o contraseña con personas desconocidas o no autorizadas.</li>
+              <li>Utiliza datos correctos y avisa al administrador si pierdes el acceso o sospechas un uso no autorizado; el administrador puede restablecer tu contraseña.</li>
               <li>Eres responsable de la actividad realizada desde tu cuenta, salvo que la ley aplicable disponga otra cosa.</li>
             </ul>
             <p>
               El administrador puede suspender o retirar una cuenta por motivos
               de seguridad, incumplimiento de estas condiciones o fin de la
               autorización, procurando informar al usuario cuando sea posible.
+            </p>
+            <p>
+              Solo quien administra la instalación puede dar de baja una cuenta.
+              Para solicitarlo, consulta el contacto configurado en la{' '}
+              <Link to="/privacy">política de privacidad</Link>.
             </p>
           </section>
 

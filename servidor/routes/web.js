@@ -16,6 +16,7 @@ import { convertImageToWebp, findOrDownloadCover, sharedCoverFilename } from '..
 import {
   readUsers,
   writeUsers,
+  deleteUserAccount,
   readUpdates,
   readVersion,
   writeVersion,
@@ -27,7 +28,16 @@ import {
   deleteBotApiKey,
   formatDateForMySQL
 } from '../lib/storage.js';
-import { ROOT_DIR, WEB_JWT_SECRET, CANCIONES_DIR, PLAYLIST_DIR, PORTADAS_DIR } from '../lib/config.js';
+import {
+  ROOT_DIR,
+  WEB_JWT_SECRET,
+  CANCIONES_DIR,
+  PLAYLIST_DIR,
+  PORTADAS_DIR,
+  PLAYLIST_COVERS_DIR,
+  PROFILE_COVERS_DIR,
+  CONTACTO,
+} from '../lib/config.js';
 import { getConnection } from '../lib/mysql.js';
 import { getFullCatalog, createAchievement, updateAchievement, deleteAchievement, getUserAchievementsView } from '../lib/achievements.js';
 import { getUserListeningStats, getMostPlayedSong, getMostPlayedPlaylist, getMostPlayedArtist, getMostPlayedGenre, getCurrentStreak, getUserDailyListening } from '../lib/userStats.js';
@@ -405,8 +415,28 @@ export default function webRoutes(app) {
     res.json({ success: true });
   });
 
-  app.get('/web/me', webAuthMiddleware, (req, res) => {
-    res.json({ username: req.webUser.username, role: req.webUser.role });
+  app.get('/web/public-config', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ contactEmail: CONTACTO });
+  });
+
+  app.get('/web/me', webAuthMiddleware, async (req, res) => {
+    try {
+      const connection = await getConnection();
+      res.set('Cache-Control', 'no-store');
+      const [profileRows] = await connection.execute(
+        'SELECT avatar_url FROM user_profiles WHERE user_id = ?',
+        [req.webUser.id]
+      );
+      res.json({
+        username: req.webUser.username,
+        role: req.webUser.role,
+        avatarUrl: profileRows[0]?.avatar_url || null,
+      });
+    } catch (error) {
+      console.error('[WEB] Error cargando el perfil de sesión:', error.message);
+      res.status(500).json({ error: 'No se pudo cargar el perfil' });
+    }
   });
 
   app.get('/web/admin/playlists', webAuthMiddleware, async (req, res) => {
@@ -1227,11 +1257,34 @@ export default function webRoutes(app) {
 
   app.delete('/web/users/:id', webAuthMiddleware, async (req, res) => {
     if (!requireSuperadmin(req, res)) return;
-    const users = await readUsers();
-    const filtered = users.filter(u => u.id !== req.params.id);
-    if (filtered.length === users.length) return res.status(404).json({ error: 'No encontrado' });
-    await writeUsers(filtered);
-    res.json({ success: true });
+    if (req.webUser.id === req.params.id) {
+      return res.status(409).json({ error: 'No puedes eliminar la cuenta con la que has iniciado sesión' });
+    }
+    try {
+      const deleted = await deleteUserAccount(req.params.id);
+      if (!deleted) return res.status(404).json({ error: 'Usuario no encontrado' });
+
+      const cleanupWarnings = [];
+      const filesToDelete = [
+        path.join(PROFILE_COVERS_DIR, `${deleted.userId}.webp`),
+        ...deleted.playlistIds
+          .filter(safeFileName)
+          .map(playlistId => path.join(PLAYLIST_COVERS_DIR, `${playlistId}.webp`)),
+      ];
+      for (const filePath of filesToDelete) {
+        try {
+          await fsp.rm(filePath, { force: true });
+        } catch (error) {
+          console.error('[ADMIN] No se pudo eliminar un archivo asociado a la cuenta:', error.message);
+          cleanupWarnings.push(path.basename(filePath));
+        }
+      }
+
+      res.json({ success: true, cleanupWarnings });
+    } catch (error) {
+      console.error('[ADMIN] Error eliminando la cuenta:', error.message);
+      res.status(500).json({ error: 'No se pudo eliminar la cuenta y sus datos asociados' });
+    }
   });
 
   app.get('/web/bot-keys', webAuthMiddleware, async (req, res) => {
