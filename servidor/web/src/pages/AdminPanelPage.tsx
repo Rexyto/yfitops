@@ -6,9 +6,10 @@ import ApiKeysPage from './ApiKeysPage';
 import AchievementsPage from './AchievementsPage';
 import VersionPage from './VersionPage';
 import { NoticeManager, TaskManager } from './AdminOperationsPage';
+import WrappedAdminPage from './WrappedAdminPage';
 
 type AdminUser = { username: string; role: 'superadmin' | 'user' };
-type Section = 'overview' | 'playlists' | 'stats' | 'users' | 'apis' | 'achievements' | 'version' | 'notices' | 'tasks';
+type Section = 'overview' | 'playlists' | 'stats' | 'users' | 'apis' | 'achievements' | 'version' | 'notices' | 'tasks' | 'wrapped';
 
 type Song = {
   id: string;
@@ -173,7 +174,7 @@ function AdminLogin({ onLogin }: { onLogin: (user: AdminUser) => void }) {
         <p className="admin-muted">
           {mustChangePassword ? 'Tu contraseña es temporal. Crea una nueva para continuar.' : 'Usa tu cuenta habitual de YFitops.'}
         </p>
-        {mustChangePassword && <p className="admin-muted">Mínimo 12 caracteres, sin espacios y con 3 tipos de caracteres.</p>}
+        {mustChangePassword && <p className="admin-muted">Entre 8 y 20 caracteres, sin espacios y con 3 tipos de caracteres.</p>}
         <label htmlFor="admin-login-username">Usuario</label>
         <input id="admin-login-username" className="input" autoComplete="username" value={username} onChange={event => setUsername(event.target.value)} disabled={loading || mustChangePassword} />
         {!mustChangePassword ? <>
@@ -182,9 +183,9 @@ function AdminLogin({ onLogin }: { onLogin: (user: AdminUser) => void }) {
           <button type="button" className="btn btn-secondary" onClick={() => setShowPassword(value => !value)}>{showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}</button>
         </> : <>
           <label htmlFor="admin-new-password">Nueva contraseña</label>
-          <input id="admin-new-password" className="input" type={showPassword ? 'text' : 'password'} autoComplete="new-password" value={newPassword} onChange={event => setNewPassword(event.target.value)} disabled={loading} />
+          <input id="admin-new-password" className="input" type={showPassword ? 'text' : 'password'} autoComplete="new-password" minLength={8} maxLength={20} value={newPassword} onChange={event => setNewPassword(event.target.value)} disabled={loading} />
           <label htmlFor="admin-confirm-password">Confirmar contraseña</label>
-          <input id="admin-confirm-password" className="input" type={showPassword ? 'text' : 'password'} autoComplete="new-password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} disabled={loading} />
+          <input id="admin-confirm-password" className="input" type={showPassword ? 'text' : 'password'} autoComplete="new-password" minLength={8} maxLength={20} value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} disabled={loading} />
           <button type="button" className="btn btn-secondary" onClick={() => setShowPassword(value => !value)}>{showPassword ? 'Ocultar contraseñas' : 'Mostrar contraseñas'}</button>
         </>}
         {error && <div className="alert alert-error" role="alert">{error}</div>}
@@ -203,6 +204,13 @@ function PlaylistManager() {
   const [name, setName] = useState('');
   const [editingSong, setEditingSong] = useState<Song | null>(null);
   const [songMetadata, setSongMetadata] = useState({ title: '', artist: '', album: '', genre: '' });
+  const [pendingUpload, setPendingUpload] = useState<{
+    file: File;
+    playlistId: string;
+    playlistType: 'global' | 'manual';
+  } | null>(null);
+  const [uploadSongMetadata, setUploadSongMetadata] = useState({ title: '', artist: '', album: '', genre: '' });
+  const [uploadingSong, setUploadingSong] = useState(false);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [scanStatus, setScanStatus] = useState<SongScanStatus | null>(null);
@@ -444,26 +452,54 @@ function PlaylistManager() {
     notify(success);
   };
 
-  const uploadSong = async (file: File) => {
-    if (!selected) return;
-    const formData = new FormData();
-    formData.append('audio', file);
-    const response = await fetch(`/web/admin/playlists/${selected.type}/${selected.id}/songs`, {
-      method: 'POST', credentials: 'include', body: formData,
+  const beginSongUpload = (file: File) => {
+    if (!selected || selected.type === 'folder') return;
+    setPendingUpload({ file, playlistId: selected.id, playlistType: selected.type });
+    setUploadSongMetadata({
+      title: file.name.replace(/\.[^.]+$/, '').trim() || 'Canción',
+      artist: '',
+      album: '',
+      genre: '',
     });
-    if (!response.ok) throw new Error((await response.json()).error || 'No se pudo subir la canción');
-    const song = await response.json();
-    if (selected.type === 'global') {
-      setPlaylists(current => current.map(item => item.type === 'global'
-        ? { ...item, songCount: (item.songCount || 0) + 1 }
-        : item));
-      setGlobalRefreshKey(current => current + 1);
-    } else {
-      setPlaylists(current => current.map(item => item.type === selected.type && item.id === selected.id
-        ? { ...item, songs: [...item.songs, song] }
-        : item));
+    setError('');
+  };
+
+  const uploadSong = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!pendingUpload || !uploadSongMetadata.title.trim()) return;
+
+    setUploadingSong(true);
+    setError('');
+    const formData = new FormData();
+    formData.append('audio', pendingUpload.file);
+    formData.append('title', uploadSongMetadata.title.trim());
+    if (uploadSongMetadata.artist.trim()) formData.append('artist', uploadSongMetadata.artist.trim());
+    if (uploadSongMetadata.album.trim()) formData.append('album', uploadSongMetadata.album.trim());
+    if (uploadSongMetadata.genre.trim()) formData.append('genre', uploadSongMetadata.genre.trim());
+    try {
+      const response = await fetch(`/web/admin/playlists/${pendingUpload.playlistType}/${pendingUpload.playlistId}/songs`, {
+        method: 'POST', credentials: 'include', body: formData,
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'No se pudo subir la canción');
+      const song: Song = result;
+      if (pendingUpload.playlistType === 'global') {
+        setPlaylists(current => current.map(item => item.type === 'global'
+          ? { ...item, songCount: (item.songCount || 0) + 1 }
+          : item));
+        setGlobalRefreshKey(current => current + 1);
+      } else {
+        setPlaylists(current => current.map(item => item.type === pendingUpload.playlistType && item.id === pendingUpload.playlistId
+          ? { ...item, songs: [...item.songs, song] }
+          : item));
+      }
+      setPendingUpload(null);
+      notify(`Canción añadida. Archivo: ${song.filename}`);
+    } catch (uploadError) {
+      setError(uploadError instanceof Error ? uploadError.message : 'No se pudo subir la canción');
+    } finally {
+      setUploadingSong(false);
     }
-    notify('Canción añadida a la playlist.');
   };
 
   const startEditingSong = (song: Song) => {
@@ -636,7 +672,7 @@ function PlaylistManager() {
             <div className="playlist-title-block"><h3>{selected.name}</h3><span>{selectedSongCount} canciones</span></div>
             <div className="playlist-actions">
               <button className="btn btn-secondary" onClick={exportMp3Filenames} disabled={exportingFilenames}>{exportingFilenames ? 'Generando CSV...' : 'Nombres MP3 (.csv)'}</button>
-              {selected.type !== 'folder' && <label className="btn btn-primary upload-control">Subir canción<input type="file" accept="audio/*" onChange={event => { const file = event.target.files?.[0]; if (file) uploadSong(file).catch(error => setError(error.message)); }} /></label>}
+              {selected.type !== 'folder' && <label className="btn btn-primary upload-control">Subir canción<input type="file" accept=".mp3,.m4a,.wav,.flac,.ogg" onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) beginSongUpload(file); }} /></label>}
               {selected.type !== 'global' && <label className="btn btn-secondary upload-control">Cambiar portada<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { const file = event.target.files?.[0]; if (file) upload(`/web/admin/playlists/${selected.type}/${selected.id}/cover`, file, 'Portada actualizada.').catch(error => setError(error.message)); }} /></label>}
             </div>
           </div>
@@ -699,6 +735,20 @@ function PlaylistManager() {
           </div>}
         </section> : <div className="empty playlist-empty">Selecciona una playlist para comenzar.</div>}
       </div>
+      {pendingUpload && <div className="admin-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !uploadingSong) setPendingUpload(null); }}>
+        <form className="admin-metadata-modal" onSubmit={uploadSong} aria-labelledby="admin-upload-title">
+          <h3 id="admin-upload-title">Datos de la canción</h3>
+          <p className="admin-muted">Se guardarán en la biblioteca. Los campos opcionales vacíos conservan los metadatos incluidos en el audio cuando existan. Si es MP3, el archivo se renombrará como artista - título.mp3.</p>
+          <label>Título<input className="input" autoFocus maxLength={500} value={uploadSongMetadata.title} onChange={event => setUploadSongMetadata(current => ({ ...current, title: event.target.value }))} required /></label>
+          <label>Artista<input className="input" maxLength={255} value={uploadSongMetadata.artist} onChange={event => setUploadSongMetadata(current => ({ ...current, artist: event.target.value }))} /></label>
+          <label>Álbum<input className="input" maxLength={255} value={uploadSongMetadata.album} onChange={event => setUploadSongMetadata(current => ({ ...current, album: event.target.value }))} /></label>
+          <label>Género<input className="input" maxLength={255} placeholder="Reggaetón, trap" value={uploadSongMetadata.genre} onChange={event => setUploadSongMetadata(current => ({ ...current, genre: event.target.value }))} /></label>
+          <div className="admin-metadata-actions">
+            <button type="button" className="btn btn-secondary" onClick={() => setPendingUpload(null)} disabled={uploadingSong}>Cancelar</button>
+            <button type="submit" className="btn btn-primary" disabled={uploadingSong}>{uploadingSong ? 'Subiendo...' : 'Subir canción'}</button>
+          </div>
+        </form>
+      </div>}
       {editingSong && <div className="admin-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setEditingSong(null); }}>
         <form className="admin-metadata-modal" onSubmit={editSong} aria-labelledby="admin-metadata-title">
           <h3 id="admin-metadata-title">Editar canción</h3>
@@ -730,6 +780,7 @@ export default function AdminPanelPage({ user, onLogin, onLogout }: { user: Admi
     { id: 'version', label: 'Versiones', slug: 'versiones' },
     { id: 'notices', label: 'Avisos de estado', slug: 'avisos' },
     { id: 'tasks', label: 'Tareas', slug: 'tareas' },
+    { id: 'wrapped', label: 'Wrapped', slug: 'wrapped' },
   ];
   const section = tabs.find(tab => tab.slug === sectionSlug)?.id ?? 'overview';
 
@@ -760,6 +811,7 @@ export default function AdminPanelPage({ user, onLogin, onLogout }: { user: Admi
       {section === 'version' && <VersionPage />}
       {section === 'notices' && <NoticeManager />}
       {section === 'tasks' && <TaskManager />}
+      {section === 'wrapped' && <WrappedAdminPage />}
     </main>
   </div>;
 }

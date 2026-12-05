@@ -1,8 +1,10 @@
 import React, { useState, useRef } from 'react';
 import useMusicStore from '../store/MusicStore';
-import { pcChangeTemporaryPassword, pcLogin } from '../api';
+import { pcChangeTemporaryPassword } from '../api';
+import { pcLoginWithStatus } from '../loginApi';
 import { useT } from '../i18n';
 import logo from '../../public/logo.png';
+import QrLogin from './QrLogin';
 
 export default function LoginScreen() {
   const login = useMusicStore(s => s.login);
@@ -16,6 +18,8 @@ export default function LoginScreen() {
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [loginMethod, setLoginMethod] = useState('password');
+  const [loginFailure, setLoginFailure] = useState(null);
 
   const userRef = useRef(null);
   const passRef = useRef(null);
@@ -27,7 +31,8 @@ export default function LoginScreen() {
     if (!username.trim() || !password.trim()) { setError(t('login.errorEmpty')); return; }
     setLoading(true); setError('');
     try {
-      const data = await pcLogin(username.trim(), password.trim());
+      setLoginFailure(null);
+      const data = await pcLoginWithStatus(username.trim(), password.trim());
       if (data.mustChangePassword) {
         setTemporaryPassword(password);
         setPassword('');
@@ -35,9 +40,17 @@ export default function LoginScreen() {
         setTimeout(() => newPasswordRef.current?.focus(), 0);
         return;
       }
-      await login(data.token, data.username);
+      await login(data.token, data.username, data.role);
     } catch (err) {
-      setError(err.message || t('login.errorConnection'));
+      if (err.code === 'ACCOUNT_SUSPENDED') {
+        setLoginFailure({ code: err.code, contact: err.contact });
+        setError('');
+      } else if (err.code === 'SERVICE_MAINTENANCE') {
+        setLoginFailure({ code: err.code, maintenance: err.maintenance });
+        setError(err.maintenance?.reason || err.message || t('login.errorConnection'));
+      } else {
+        setError(err.message || t('login.errorConnection'));
+      }
     } finally {
       setLoading(false);
     }
@@ -53,7 +66,7 @@ export default function LoginScreen() {
         username.trim(), temporaryPassword, newPassword, confirmPassword,
       );
       setTemporaryPassword('');
-      await login(data.token, data.username);
+      await login(data.token, data.username, data.role);
     } catch (err) {
       setError(err.message || t('login.errorConnection'));
     } finally {
@@ -84,6 +97,20 @@ export default function LoginScreen() {
     }
   };
 
+  if (loginFailure?.code === 'ACCOUNT_SUSPENDED') {
+    return (
+      <div style={styles.bg}>
+        <div style={styles.suspendedCard}>
+          <h1 style={styles.suspendedMessage}>{t('login.suspendedMessage')}</h1>
+          <p style={styles.suspendedContact}>{loginFailure.contact || t('login.contactUnavailable')}</p>
+          <button autoFocus type="button" style={styles.loginBtn} onClick={() => setLoginFailure(null)}>
+            {t('login.backToSignIn')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={styles.bg}>
       <div style={styles.card}>
@@ -95,6 +122,20 @@ export default function LoginScreen() {
           <span style={styles.hint}>{t('login.tvHint')}</span>
         </div>
 
+        {!mustChangePassword && (
+          <div style={styles.methods}>
+            <button type="button" style={loginMethod === 'password' ? styles.methodActive : styles.method} onClick={() => setLoginMethod('password')}>
+              {t('login.passwordOption')}
+            </button>
+            <button type="button" style={loginMethod === 'qr' ? styles.methodActive : styles.method} onClick={() => setLoginMethod('qr')}>
+              {t('login.qrOption')}
+            </button>
+          </div>
+        )}
+
+        {loginMethod === 'qr' && !mustChangePassword ? (
+          <QrLogin onLogin={login} onCancel={() => setLoginMethod('password')} />
+        ) : <>
         {/* onSubmit sigue aquí solo por si algún día se añade un <button type="submit">
             extra; el envío real siempre pasa por handleLogin(), nunca por un Enter suelto. */}
         {mustChangePassword && <p style={styles.notice}>{t('login.mustChangePassword')} {t('login.passwordRules')}</p>}
@@ -140,6 +181,7 @@ export default function LoginScreen() {
                 placeholder={t('login.newPassword')}
                 value={newPassword}
                 onChange={e => setNewPassword(e.target.value)}
+                maxLength={20}
                 onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), e.stopPropagation(), confirmPasswordRef.current?.focus())}
                 autoComplete="new-password"
               />
@@ -153,6 +195,7 @@ export default function LoginScreen() {
                 placeholder={t('login.confirmPassword')}
                 value={confirmPassword}
                 onChange={e => setConfirmPassword(e.target.value)}
+                maxLength={20}
                 onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), e.stopPropagation(), handleChangePassword())}
                 autoComplete="new-password"
               />
@@ -194,6 +237,7 @@ export default function LoginScreen() {
             {loading ? t('login.signingIn') : mustChangePassword ? t('login.changePassword') : t('login.signIn')}
           </button>
         </form>
+        </>}
       </div>
     </div>
   );
@@ -202,11 +246,17 @@ export default function LoginScreen() {
 const styles = {
   bg: { width: '100vw', height: '100vh', background: 'var(--bg0)', display: 'flex', alignItems: 'center', justifyContent: 'center' },
   card: { width: 560, background: 'var(--bg2)', borderRadius: 28, padding: '58px 52px', border: '1px solid var(--border)' },
+  suspendedCard: { width: 620, background: 'var(--bg2)', borderRadius: 28, padding: '58px 52px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 24, textAlign: 'center' },
+  suspendedMessage: { margin: 0, color: 'var(--text)', fontSize: 28, lineHeight: 1.4 },
+  suspendedContact: { margin: 0, color: 'var(--text-muted)', fontSize: 22, overflowWrap: 'anywhere' },
   logoWrap: { display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: 46 },
   logoCircle: { width: 128, height: 128, borderRadius: '50%', overflow: 'hidden', border: '3px solid #1ed76055', marginBottom: 20 },
   logoImg: { width: '100%', height: '100%', objectFit: 'cover' },
   appName: { fontSize: 42, fontWeight: 800, color: 'var(--text)', letterSpacing: -1 },
   hint: { marginTop: 12, fontSize: 16, color: 'var(--text-dim)', fontWeight: 600, textAlign: 'center' },
+  methods: { display: 'flex', gap: 10, marginBottom: 22 },
+  method: { flex: 1, background: 'var(--bg3)', border: '1px solid var(--border-strong)', borderRadius: 12, padding: '14px 8px', color: 'var(--text-muted)', fontSize: 17, fontWeight: 700, cursor: 'pointer' },
+  methodActive: { flex: 1, background: '#1ed76022', border: '1px solid #1ed76088', borderRadius: 12, padding: '14px 8px', color: '#1ed760', fontSize: 17, fontWeight: 800, cursor: 'pointer' },
   form: { display: 'flex', flexDirection: 'column', gap: 20 },
   inputWrap: { display: 'flex', alignItems: 'center', background: 'var(--bg3)', borderRadius: 14, border: '1px solid var(--border-strong)', padding: '0 22px' },
   inputIcon: { fontSize: 23, marginRight: 14, flexShrink: 0 },

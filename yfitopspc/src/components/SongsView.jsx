@@ -34,7 +34,7 @@ export default function SongsView({ search: searchValue = '' }) {
   // consumidor de CPU de la app.
   const {
     songs, recentPlays, fetchSongs, fetchListeners, playSong, toggleFavorite, favorites,
-    currentSong, activeListeners, addToQueue, playlists, profile, updatePlaylist,
+    currentSong, activeListeners, addToQueue, playlists, profile, updatePlaylist, shareSong,
   } = useMusicStore(
     state => ({
       songs: state.songs, recentPlays: state.recentPlays, fetchSongs: state.fetchSongs, fetchListeners: state.fetchListeners,
@@ -42,6 +42,7 @@ export default function SongsView({ search: searchValue = '' }) {
       currentSong: state.currentSong, activeListeners: state.activeListeners,
       addToQueue: state.addToQueue, playlists: state.playlists, profile: state.profile,
       updatePlaylist: state.updatePlaylist,
+      shareSong: state.shareSong,
     }),
     shallow
   );
@@ -141,9 +142,33 @@ export default function SongsView({ search: searchValue = '' }) {
       setAddingSong(null);
       window.alert(t('songs.addedToPlaylist', playlist.name));
     } catch (error) {
+      if (error.code === 'PLAYLIST_EDIT_CONFLICT') {
+        const reload = window.confirm(`${error.message}\n\n¿Recargar la versión más reciente?`);
+        if (reload) await useMusicStore.getState().fetchAll(useMusicStore.getState().token);
+        return;
+      }
       window.alert(error.message || t('playlists.loadError'));
     } finally {
       setAddingToPlaylist(false);
+    }
+  };
+
+  const handleShareSong = async (song, event) => {
+    event.stopPropagation();
+    try {
+      const { shareUrl } = await shareSong(song.id);
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(shareUrl);
+          window.alert('Enlace de canción copiado.');
+          return;
+        } catch {
+          // Use the manual copy prompt if Electron/browser clipboard access is unavailable.
+        }
+      }
+      window.prompt('Copia este enlace para compartir la canción:', shareUrl);
+    } catch (error) {
+      window.alert(error.message || 'No se pudo compartir la canción.');
     }
   };
 
@@ -334,6 +359,12 @@ export default function SongsView({ search: searchValue = '' }) {
                 title={t('songs.addToPlaylist')}
                 aria-label={`${t('songs.addToPlaylist')}: ${song.title}`}
               ><AddToPlaylistIcon /></button>
+              <button
+                style={styles.iconBtn}
+                onClick={e => handleShareSong(song, e)}
+                title="Compartir canción"
+                aria-label={`Compartir canción: ${song.title}`}
+              >↗</button>
               <button
                 style={styles.iconBtn}
                 onClick={e => { e.stopPropagation(); toggleFavorite(song.id); }}

@@ -12,6 +12,7 @@ import TrackPlayer, {
 } from 'react-native-track-player';
 import { useSettings } from './SettingsContext';
 import { resolveMediaUrl } from '../utils/mediaUrl';
+import { useT } from '../i18n';
 
 export const MusicContext = createContext();
 let playbackProgress = { position: 0, duration: 0 };
@@ -204,7 +205,8 @@ async function dismissNotification() {
 }
 
 export const MusicProvider = ({ children, token, onLogout }) => {
-  const { getLocalSongPath } = useSettings();
+  const { getLocalSongPath, offlinePlaylists, downloadRules, downloadPlaylist } = useSettings();
+  const t = useT();
   const safeLocalPath = async (songId) => {
     try { return getLocalSongPath ? await getLocalSongPath(songId) : null; } catch { return null; }
   };
@@ -237,8 +239,6 @@ export const MusicProvider = ({ children, token, onLogout }) => {
   // ── Logros y estadísticas (datos reales del servidor) ──────────
   const [achievements, setAchievements]               = useState([]);
   const [achievementsLoading, setAchievementsLoading] = useState(false);
-  const [stats, setStats]                             = useState(null);
-  const [statsLoading, setStatsLoading]                = useState(false);
   const [achievementToasts, setAchievementToasts]     = useState([]);
   const [rateLimitWarning, setRateLimitWarning]       = useState(null);
 
@@ -880,7 +880,7 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     })();
 
     loadFavorites(); loadPlaylists(); fetchSongs(); fetchFolderPlaylists(); fetchSmartPlaylists(); loadRecentPlays(); loadProfile();
-    fetchAchievements(); fetchStats();
+    fetchAchievements();
 
     const syncInterval = setInterval(() => {
       if (AppState.currentState !== 'active') return;
@@ -919,7 +919,16 @@ export const MusicProvider = ({ children, token, onLogout }) => {
         });
         if (!response.ok) return;
         const data = await response.json();
-        setRemotePlayback(data.session?.deviceId === deviceId ? null : data.session);
+        const remoteSession = data.session?.deviceId === deviceId ? null : data.session;
+        const remoteSong = remoteSession?.song;
+        setRemotePlayback(
+          remoteSong?.id !== null
+          && remoteSong?.id !== undefined
+          && typeof remoteSong.title === 'string'
+          && remoteSong.title.trim().length > 0
+            ? remoteSession
+            : null
+        );
         const command = data.command;
         if (!command) return;
         try {
@@ -1123,8 +1132,10 @@ export const MusicProvider = ({ children, token, onLogout }) => {
       if (!Array.isArray(d)) throw new Error('Respuesta de playlists no válida');
       setPlaylists(d);
       writeCache(CACHE_PLAYLISTS, d);
+      return d;
     } catch (error) {
       console.warn('No se pudieron sincronizar las playlists colaborativas:', error.message);
+      return null;
     }
   };
   useEffect(() => {
@@ -1257,17 +1268,6 @@ export const MusicProvider = ({ children, token, onLogout }) => {
       setAchievements(Array.isArray(d) ? d : []);
     } catch {} finally {
       setAchievementsLoading(false);
-    }
-  };
-
-  const fetchStats = async () => {
-    setStatsLoading(true);
-    try {
-      const r = await fetch(`${SERVER_URL}/api/stats/me`, { headers: authHeaders() });
-      const d = await r.json();
-      setStats(d);
-    } catch {} finally {
-      setStatsLoading(false);
     }
   };
 
@@ -2111,12 +2111,43 @@ export const MusicProvider = ({ children, token, onLogout }) => {
   };
 
   const updatePlaylist = async (playlistId, updates) => {
+    const currentPlaylist = playlists.find(item => String(item.id) === String(playlistId));
     const response = await fetch(`${SERVER_URL}/api/playlists/${encodeURIComponent(playlistId)}`, {
-      method: 'PUT', headers: authHeaders(), body: JSON.stringify(updates),
+      method: 'PUT',
+      headers: authHeaders(),
+      body: JSON.stringify({ ...updates, revision: updates.revision || currentPlaylist?.revision }),
     });
     const playlist = await response.json();
-    if (!response.ok) throw new Error(playlist.error || 'No se pudo actualizar la playlist');
+    if (!response.ok) {
+      const error = new Error(playlist.error || 'No se pudo actualizar la playlist');
+      error.status = response.status;
+      error.code = playlist.code;
+      error.latestPlaylist = playlist.latestPlaylist;
+      throw error;
+    }
     setPlaylists(previous => previous.map(item => item.id === playlistId ? playlist : item));
+    const savedOffline = offlinePlaylists.find(item => String(item.id) === String(playlistId));
+    const previousSongIds = new Set((currentPlaylist?.songs || []).map(String));
+    const addedSongIds = (playlist.songs || []).filter(id => !previousSongIds.has(String(id)));
+    if (savedOffline && downloadRules.autoSaveNewTracks && addedSongIds.length) {
+      try {
+        const availableSongs = new Map(
+          [...(savedOffline.songs || []), ...songs].map(song => [String(song.id), song])
+        );
+        const songsToSave = (playlist.songs || []).map(id => availableSongs.get(String(id)));
+        if (songsToSave.some(song => !song)) throw new Error(t('settings.downloads.autoSaveMissingSong'));
+        await downloadPlaylist({
+          id: playlist.id,
+          name: playlist.name,
+          type: 'manual',
+          coverColor: playlist.coverColor,
+          coverUrl: playlist.coverUrl,
+          totalDuration: playlist.totalDuration,
+        }, songsToSave.map(song => ({ ...song, _fullUrl: resolveMediaUrl(SERVER_URL, song.url) })));
+      } catch (error) {
+        Alert.alert(t('settings.downloads.autoSaveTitle'), t('settings.downloads.autoSaveError', error.message));
+      }
+    }
     return playlist;
   };
 
@@ -2135,6 +2166,16 @@ export const MusicProvider = ({ children, token, onLogout }) => {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'No se pudo compartir la playlist');
+    return result;
+  };
+
+  const shareSong = async songId => {
+    const response = await fetch(`${SERVER_URL}/api/songs/${encodeURIComponent(songId)}/share`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'No se pudo compartir la canción');
     return result;
   };
 
@@ -2171,8 +2212,10 @@ export const MusicProvider = ({ children, token, onLogout }) => {
   };
 
   const uploadPlaylistCover = (playlistId, uri) => new Promise((resolve, reject) => {
+    const currentPlaylist = playlists.find(item => String(item.id) === String(playlistId));
     const formData = new FormData();
     formData.append('cover', { uri: decodeURIComponent(uri), type: 'image/jpeg', name: 'playlist-cover.jpg' });
+    formData.append('revision', currentPlaylist?.revision || '');
     const request = new XMLHttpRequest();
     request.open('POST', `${SERVER_URL}/api/playlists/${encodeURIComponent(playlistId)}/cover`);
     request.setRequestHeader('Authorization', `Bearer ${token}`);
@@ -2181,10 +2224,16 @@ export const MusicProvider = ({ children, token, onLogout }) => {
       try { result = JSON.parse(request.responseText); }
       catch { reject(new Error('Respuesta inválida')); return; }
       if (request.status < 200 || request.status >= 300) {
-        reject(new Error(result.error || `Error al subir la portada: ${request.status}`));
+        const error = new Error(result.error || `Error al subir la portada: ${request.status}`);
+        error.status = request.status;
+        error.code = result.code;
+        error.latestPlaylist = result.latestPlaylist;
+        reject(error);
         return;
       }
-      setPlaylists(previous => previous.map(item => item.id === playlistId ? { ...item, coverUrl: result.coverUrl } : item));
+      setPlaylists(previous => previous.map(item => item.id === playlistId
+        ? { ...item, coverUrl: result.coverUrl, revision: result.revision || item.revision }
+        : item));
       resolve(result);
     };
     request.onerror = () => reject(new Error('Error de red al subir la portada'));
@@ -2310,7 +2359,7 @@ export const MusicProvider = ({ children, token, onLogout }) => {
       requestRemotePlaybackControl, transferPlaybackHere,
       isRadioActive, radioLoading, radioError, startRadio, stopRadio,
       extendCurrentFolderPlayback,
-      toggleFavorite, createPlaylist, updatePlaylist, deletePlaylist, sharePlaylist, createCollaboratorInvite,
+      toggleFavorite, createPlaylist, updatePlaylist, deletePlaylist, sharePlaylist, shareSong, createCollaboratorInvite,
       addPlaylistCollaborator, removePlaylistCollaborator, uploadPlaylistCover,
       uploadSong, deleteSong, updateSong, uploadCover, fetchSongs, loadPlaylists, loadRecentPlays, syncSongs,
       loadProfile, uploadProfileAvatar, deleteProfileAvatar,
@@ -2320,7 +2369,7 @@ export const MusicProvider = ({ children, token, onLogout }) => {
       saveSmartPlaylist, deleteSmartPlaylist, cacheSmartPlaylistSongs,
       loadCachedSmartPlaylistSongs, clearCachedSmartPlaylistSongs,
       queue, addToQueue, addManyToQueue, removeFromQueue, clearQueue, moveQueueItem, playFromQueue,
-      achievements, achievementsLoading, stats, statsLoading, fetchAchievements, fetchStats, claimAchievement,
+      achievements, achievementsLoading, fetchAchievements, claimAchievement,
       achievementToasts, dismissAchievementToast, rateLimitWarning, dismissRateLimitWarning,
     }}>
       {children}

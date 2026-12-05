@@ -1,6 +1,7 @@
 import path from 'path';
 import fs from 'fs';
 import fsp from 'fs/promises';
+import os from 'os';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import {
@@ -38,7 +39,7 @@ import {
   PROFILE_COVERS_DIR,
   CONTACTO,
 } from '../lib/config.js';
-import { getConnection } from '../lib/mysql.js';
+import { getConnection, isDatabaseConnectionError } from '../lib/mysql.js';
 import { getFullCatalog, createAchievement, updateAchievement, deleteAchievement, getUserAchievementsView } from '../lib/achievements.js';
 import { getUserListeningStats, getMostPlayedSong, getMostPlayedPlaylist, getMostPlayedArtist, getMostPlayedGenre, getCurrentStreak, getUserDailyListening } from '../lib/userStats.js';
 import { processAudioFile, writeMp3Metadata } from '../lib/audio.js';
@@ -46,11 +47,26 @@ import { buildMp3Filename, renameFileToUniqueName } from '../lib/songFilename.js
 import { getSongScanStatus, scanSongsOnStartup } from '../lib/startup.js';
 import { linkFolderPlaylistToUser } from '../lib/folderPlaylistLink.js';
 import { registerSpotifyRoutes } from '../lib/spotify.js';
+import { createDeviceSession, normalizeDeviceName } from '../lib/deviceSessions.js';
+import {
+  getUserRole,
+  getMaintenanceStatus,
+  rejectUnavailableLogin,
+  setUserSuspended,
+  updateMaintenanceStatus,
+  validateMaintenanceUpdate,
+} from '../lib/serviceState.js';
 import { getPerformanceMetrics, measureRequest } from '../lib/performanceMetrics.js';
 import { startAdminTask, startBatchUploadTask, startMp3RenameImportTask, getAdminTask, listAdminTasks, controlAdminTask } from '../lib/adminTasks.js';
 import { parseMp3RenameCsv } from '../lib/mp3RenameCsv.js';
 import { createPlaylistFromCsv, previewCsvPlaylistLink } from '../lib/playlistCsvLink.js';
 import { registerUserPlaylistRoutes } from '../lib/userPlaylistRoutes.js';
+import { getWrappedVideoSnapshot, getWrappedReleaseSchedule, setWrappedReleaseSchedule, cancelWrappedReleaseSchedule, deleteWrappedPrecompilations } from '../lib/wrapped.js';
+import {
+  generateWrappedVideoWithLimit,
+  registerWrappedUserRoutes,
+  removeUnusedPrecompiledWrappedVideo,
+} from '../lib/wrappedRoutes.js';
 import {
   appendNoticeUpdate,
   createServiceNotice,
@@ -61,6 +77,69 @@ import {
 } from '../lib/serviceNotices.js';
 
 const folderPlaylistLinkStatuses = new Map();
+const wrappedDemoJobs = new Map();
+const WRAPPED_DEMO_TTL_MS = 30 * 60 * 1000;
+
+async function cleanupWrappedDemoJob(jobId) {
+  const job = wrappedDemoJobs.get(jobId);
+  if (!job) return;
+  clearTimeout(job.cleanupTimer);
+  wrappedDemoJobs.delete(jobId);
+  if (!job.outputPath) return;
+  await fsp.unlink(job.outputPath).catch(error => {
+    if (error.code !== 'ENOENT') console.error('[WRAPPED] No se pudo limpiar la demo MP4:', error.message);
+  });
+}
+
+function expireWrappedDemoJob(jobId) {
+  const timer = setTimeout(() => {
+    cleanupWrappedDemoJob(jobId).catch(error => {
+      console.error('[WRAPPED] No se pudo caducar la demo MP4:', error.message);
+    });
+  }, WRAPPED_DEMO_TTL_MS);
+  timer.unref();
+  return timer;
+}
+
+function renderWrappedDemoJob(job) {
+  setImmediate(async () => {
+    try {
+      console.info(`[WRAPPED] Demo ${job.id} en cola para render.`);
+      await generateWrappedVideoWithLimit(
+        job.snapshot,
+        job.outputPath,
+        progress => {
+          job.status = 'rendering';
+          job.progress = progress;
+        },
+        phase => {
+          job.phase = phase;
+          if (phase !== 'queued') job.status = 'rendering';
+        },
+        (phase, progress) => {
+          job.phase = phase;
+          job.progress = progress;
+          job.status = phase === 'queued' ? 'queued' : 'rendering';
+        },
+      );
+      job.snapshot = null;
+      job.status = 'completed';
+      job.phase = 'completed';
+      job.progress = 100;
+      console.info(`[WRAPPED] Demo ${job.id} completada.`);
+    } catch (error) {
+      job.snapshot = null;
+      job.status = 'failed';
+      job.phase = 'failed';
+      job.error = error.message || 'No se pudo generar la demo de Wrapped';
+      console.error(`[WRAPPED] Demo ${job.id} fallida:`, job.error);
+      await fsp.unlink(job.outputPath).catch(cleanupError => {
+        if (cleanupError.code !== 'ENOENT') console.error('[WRAPPED] No se pudo limpiar la demo fallida:', cleanupError.message);
+      });
+      job.outputPath = null;
+    }
+  });
+}
 
 function createFolderPlaylistLinkProgress(folderPlaylistId) {
   const startedAt = Date.now();
@@ -237,6 +316,246 @@ async function findAdminPlaylistSong(type, playlist, songId) {
 export default function webRoutes(app) {
   registerUserPlaylistRoutes(app, '/web', webAuthMiddleware, req => req.webUser);
   registerSpotifyRoutes(app, '/web', webAuthMiddleware, req => req.webUser);
+  registerWrappedUserRoutes(app, '/web', webAuthMiddleware, req => req.webUser.id);
+
+  app.get('/web/admin/wrapped', webAuthMiddleware, async (req, res) => {
+    if (!requireSuperadmin(req, res)) return;
+    const year = Number(req.query.year) || new Date().getUTCFullYear();
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ error: 'Año no válido' });
+    }
+    try {
+      const connection = await getConnection();
+      const [userResult, schedule, precompiledResult] = await Promise.all([
+        connection.execute('SELECT id, username FROM users ORDER BY username ASC'),
+        getWrappedReleaseSchedule(year),
+        connection.execute(
+          'SELECT COUNT(*) AS count FROM wrapped_precompilations WHERE year = ? AND expires_at > UTC_TIMESTAMP()',
+          [year]
+        ),
+      ]);
+      res.set('Cache-Control', 'no-store');
+      res.json({ users: userResult[0], schedule, precompiledCount: Number(precompiledResult[0][0]?.count) || 0 });
+    } catch (error) {
+      console.error('[WRAPPED] No se pudo cargar la configuración del panel:', error.message);
+      res.status(isDatabaseConnectionError(error) ? 503 : 500).json(isDatabaseConnectionError(error)
+        ? { error: 'La base de datos no responde; vuelve a intentarlo en unos instantes.', code: 'DATABASE_UNAVAILABLE' }
+        : { error: 'No se pudo cargar la configuración de Wrapped' });
+    }
+  });
+
+  app.put('/web/admin/wrapped/release', webAuthMiddleware, async (req, res) => {
+    if (!requireSuperadmin(req, res)) return;
+    const year = Number(req.body?.year);
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ error: 'Año no válido' });
+    }
+    const availabilityDays = Number(req.body?.availabilityDays);
+    if (!Number.isInteger(availabilityDays) || availabilityDays < 5) {
+      return res.status(400).json({ error: 'Wrapped debe estar disponible durante al menos 5 días' });
+    }
+    try {
+      const schedule = await setWrappedReleaseSchedule(year, req.body?.releaseAt, availabilityDays, req.webUser.id);
+      res.set('Cache-Control', 'no-store');
+      res.json(schedule);
+    } catch (error) {
+      console.error('[WRAPPED] No se pudo programar el lanzamiento:', error.message);
+      res.status(isDatabaseConnectionError(error) ? 503 : 400).json(isDatabaseConnectionError(error)
+        ? { error: 'La base de datos no responde; vuelve a intentarlo en unos instantes.', code: 'DATABASE_UNAVAILABLE' }
+        : { error: error.message || 'No se pudo programar el lanzamiento' });
+    }
+  });
+
+  app.delete('/web/admin/wrapped/release', webAuthMiddleware, async (req, res) => {
+    if (!requireSuperadmin(req, res)) return;
+    const year = Number(req.body?.year);
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ error: 'Año no válido' });
+    }
+    try {
+      const tasks = await listAdminTasks(100);
+      const activePrecompile = tasks.find(task =>
+        task.type === 'wrapped-precompile-all'
+        && Number(task.details?.year) === year
+        && !['completed', 'failed', 'cancelled', 'canceled'].includes(String(task.state).toLowerCase())
+      );
+      if (activePrecompile) {
+        return res.status(409).json({ error: 'Espera a que termine la precompilación antes de cancelar la publicación.' });
+      }
+
+      const currentSchedule = await getWrappedReleaseSchedule(year);
+      if (!currentSchedule.releaseAt || currentSchedule.cancelled) {
+        return res.status(409).json({ error: 'No hay una publicación activa que cancelar.' });
+      }
+
+      const schedule = await cancelWrappedReleaseSchedule(year);
+      const precompilations = await deleteWrappedPrecompilations(year);
+      const cleanupErrors = [];
+      let removedFiles = 0;
+      for (const precompilation of precompilations) {
+        try {
+          if (await removeUnusedPrecompiledWrappedVideo(precompilation.video_filename)) removedFiles += 1;
+        } catch (error) {
+          cleanupErrors.push({ filename: precompilation.video_filename, error: error.message });
+          console.error(`[WRAPPED] No se pudo eliminar el MP4 cancelado ${precompilation.video_filename}:`, error.message);
+        }
+      }
+      if (cleanupErrors.length) {
+        return res.status(500).json({
+          error: 'La publicación se canceló, pero no se pudieron limpiar algunos archivos precompilados.',
+          schedule,
+          removed: precompilations.length,
+          cleanupErrors,
+        });
+      }
+      res.set('Cache-Control', 'no-store');
+      res.json({
+        schedule,
+        removed: precompilations.length,
+        removedFiles,
+      });
+    } catch (error) {
+      console.error('[WRAPPED] No se pudo cancelar la publicación:', error.message);
+      res.status(isDatabaseConnectionError(error) ? 503 : 500).json({
+        error: isDatabaseConnectionError(error)
+          ? 'La base de datos no responde; vuelve a intentarlo en unos instantes.'
+          : 'No se pudo cancelar la publicación de Wrapped.',
+      });
+    }
+  });
+
+  app.delete('/web/admin/wrapped/precompiled', webAuthMiddleware, async (req, res) => {
+    if (!requireSuperadmin(req, res)) return;
+    const year = Number(req.body?.year);
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ error: 'Año no válido' });
+    }
+    try {
+      const tasks = await listAdminTasks(100);
+      const activePrecompile = tasks.find(task =>
+        task.type === 'wrapped-precompile-all'
+        && Number(task.details?.year) === year
+        && !['completed', 'failed', 'cancelled', 'canceled'].includes(String(task.state).toLowerCase())
+      );
+      if (activePrecompile) {
+        return res.status(409).json({ error: 'Espera a que termine la precompilación antes de eliminar sus vídeos.' });
+      }
+
+      const precompilations = await deleteWrappedPrecompilations(year);
+      const cleanupErrors = [];
+      let removedFiles = 0;
+      for (const precompilation of precompilations) {
+        try {
+          if (await removeUnusedPrecompiledWrappedVideo(precompilation.video_filename)) removedFiles += 1;
+        } catch (error) {
+          cleanupErrors.push({ filename: precompilation.video_filename, error: error.message });
+          console.error(`[WRAPPED] No se pudo eliminar el MP4 precompilado ${precompilation.video_filename}:`, error.message);
+        }
+      }
+      if (cleanupErrors.length) {
+        return res.status(500).json({
+          error: 'Se eliminaron las referencias, pero no se pudieron limpiar algunos archivos.',
+          removed: precompilations.length,
+          cleanupErrors,
+        });
+      }
+      res.json({
+        year,
+        removed: precompilations.length,
+        removedFiles,
+        message: precompilations.length
+          ? `Se eliminaron ${precompilations.length} precompilaciones de ${year}.`
+          : `No había precompilaciones guardadas para ${year}.`,
+      });
+    } catch (error) {
+      console.error('[WRAPPED] No se pudieron eliminar las precompilaciones:', error.message);
+      res.status(isDatabaseConnectionError(error) ? 503 : 500).json({
+        error: isDatabaseConnectionError(error)
+          ? 'La base de datos no responde; vuelve a intentarlo en unos instantes.'
+          : 'No se pudieron eliminar las precompilaciones.',
+      });
+    }
+  });
+
+  app.post('/web/admin/wrapped/demo', webAuthMiddleware, async (req, res) => {
+    if (!requireSuperadmin(req, res)) return;
+    const userId = typeof req.body?.userId === 'string' ? req.body.userId : '';
+    const year = Number(req.body?.year);
+    if (!userId || !Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ error: 'Usuario o año no válido' });
+    }
+    try {
+      const connection = await getConnection();
+      const [users] = await connection.execute('SELECT id, username FROM users WHERE id = ? LIMIT 1', [userId]);
+      if (!users[0]) return res.status(404).json({ error: 'Usuario no encontrado' });
+      const snapshot = await getWrappedVideoSnapshot(userId, year);
+      if (!snapshot) return res.status(404).json({ error: 'No hay datos para generar la demo' });
+
+      const safeUsername = users[0].username.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const jobId = crypto.randomBytes(24).toString('hex');
+      const job = {
+        id: jobId,
+        snapshot,
+        outputPath: path.join(os.tmpdir(), `yfitops-wrapped-demo-${jobId}.mp4`),
+        filename: `YFitops-Wrapped-${year}-${safeUsername}-demo.mp4`,
+        status: 'queued',
+        phase: 'queued',
+        progress: 0,
+        error: null,
+        cleanupTimer: expireWrappedDemoJob(jobId),
+      };
+      wrappedDemoJobs.set(jobId, job);
+      renderWrappedDemoJob(job);
+      res.set('Cache-Control', 'no-store');
+      res.status(202).json({
+        jobId,
+        status: job.status,
+        phase: job.phase,
+        progress: job.progress,
+      });
+    } catch (error) {
+      console.error('[WRAPPED] No se pudo generar la demo de administración:', error.message);
+      res.status(isDatabaseConnectionError(error) ? 503 : 500).json(isDatabaseConnectionError(error)
+        ? { error: 'La base de datos no responde; vuelve a intentarlo en unos instantes.', code: 'DATABASE_UNAVAILABLE' }
+        : { error: error.message || 'No se pudo generar la demo de Wrapped' });
+    }
+  });
+
+  app.get('/web/admin/wrapped/demo/:jobId', webAuthMiddleware, (req, res) => {
+    if (!requireSuperadmin(req, res)) return;
+    const job = wrappedDemoJobs.get(req.params.jobId);
+    if (!job) return res.status(404).json({ error: 'La demo ha caducado o no existe' });
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      jobId: job.id,
+      status: job.status,
+      phase: job.phase,
+      progress: job.progress,
+      error: job.error,
+    });
+  });
+
+  app.get('/web/admin/wrapped/demo/:jobId/download', webAuthMiddleware, (req, res) => {
+    if (!requireSuperadmin(req, res)) return;
+    const job = wrappedDemoJobs.get(req.params.jobId);
+    if (!job) return res.status(404).json({ error: 'La demo ha caducado o no existe' });
+    if (job.status !== 'completed' || !job.outputPath) {
+      return res.status(409).json({ error: 'La demo todavía se está renderizando' });
+    }
+
+    clearTimeout(job.cleanupTimer);
+    res.set('Cache-Control', 'no-store');
+    res.download(job.outputPath, job.filename, error => {
+      cleanupWrappedDemoJob(job.id).catch(cleanupError => {
+        console.error('[WRAPPED] No se pudo limpiar la demo descargada:', cleanupError.message);
+      });
+      if (error) {
+        console.error('[WRAPPED] No se pudo enviar la demo MP4:', error.message);
+        if (!res.headersSent) res.status(500).json({ error: 'No se pudo descargar la demo de Wrapped' });
+      }
+    });
+  });
+
   app.get('/web/admin/notices', webAuthMiddleware, async (req, res) => {
     if (!requireSuperadmin(req, res)) return;
     res.json({ services: serviceNoticeServices(), notices: await listAdminNotices() });
@@ -361,7 +680,20 @@ export default function webRoutes(app) {
 
   app.post('/web/admin/tasks', webAuthMiddleware, async (req, res) => {
     if (!requireSuperadmin(req, res)) return;
-    const task = await startAdminTask(req.body.type);
+    const type = req.body?.type;
+    const options = type === 'wrapped-precompile-all'
+      ? { year: Number(req.body?.year), trigger: 'manual' }
+      : {};
+    if (type === 'wrapped-precompile-all' && (!Number.isInteger(options.year) || options.year < 2000 || options.year > 2100)) {
+      return res.status(400).json({ error: 'Año de Wrapped no válido' });
+    }
+    if (type === 'wrapped-precompile-all') {
+      const schedule = await getWrappedReleaseSchedule(options.year);
+      if (schedule.cancelled) {
+        return res.status(409).json({ error: 'La publicación de Wrapped está cancelada.' });
+      }
+    }
+    const task = await startAdminTask(type, options);
     if (!task) return res.status(400).json({ error: 'Tipo de tarea no válido' });
     res.status(202).json(task);
   });
@@ -373,6 +705,7 @@ export default function webRoutes(app) {
     const user = users.find(u => u.username === username);
     const verification = user ? await verifyPassword(password, user.password) : { valid: false };
     if (!verification.valid) return res.status(401).json({ error: 'Credenciales incorrectas' });
+    if (await rejectUnavailableLogin(user, res)) return;
     if (verification.upgradedHash) {
       user.password = verification.upgradedHash;
       await writeUsers(users);
@@ -380,14 +713,19 @@ export default function webRoutes(app) {
     if (user.mustChangePassword) {
       return res.json({ mustChangePassword: true, username: user.username });
     }
-    const role = user.username === 'rexy' ? 'superadmin' : 'user';
+    const role = getUserRole(user);
+    const sessionId = await createDeviceSession(
+      user.id,
+      'web',
+      normalizeDeviceName(req.body.deviceName, 'Web')
+    );
     const token = jwt.sign(
-      { username, id: user.id, role, authVersion: user.authVersion || 0 },
+      { username, id: user.id, role, authVersion: user.authVersion || 0, sessionId },
       WEB_JWT_SECRET,
       { expiresIn: '3d' }
     );
     res.cookie('web_token', token, { httpOnly: true, secure: false, maxAge: 3 * 24 * 60 * 60 * 1000, sameSite: 'lax' });
-    res.json({ success: true, username });
+    res.json({ success: true, username, role });
   });
 
   app.post('/web/password/change', async (req, res) => {
@@ -398,16 +736,22 @@ export default function webRoutes(app) {
     const users = await readUsers();
     const user = users.find(item => item.username === username);
     if (!user) return res.status(401).json({ error: 'Usuario o contraseña temporal incorrectos' });
+    if (await rejectUnavailableLogin(user, res)) return;
     const result = await changeRequiredPassword(users, user, currentPassword, newPassword, confirmPassword);
     if (result.error) return res.status(result.status).json({ error: result.error });
-    const role = user.username === 'rexy' ? 'superadmin' : 'user';
+    const role = getUserRole(user);
+    const sessionId = await createDeviceSession(
+      user.id,
+      'web',
+      normalizeDeviceName(req.body.deviceName, 'Web')
+    );
     const token = jwt.sign(
-      { username: user.username, id: user.id, role, authVersion: user.authVersion },
+      { username: user.username, id: user.id, role, authVersion: user.authVersion, sessionId },
       WEB_JWT_SECRET,
       { expiresIn: '3d' }
     );
     res.cookie('web_token', token, { httpOnly: true, secure: false, maxAge: 3 * 24 * 60 * 60 * 1000, sameSite: 'lax' });
-    res.json({ success: true, username: user.username });
+    res.json({ success: true, username: user.username, role });
   });
 
   app.post('/web/logout', (req, res) => {
@@ -418,6 +762,24 @@ export default function webRoutes(app) {
   app.get('/web/public-config', (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json({ contactEmail: CONTACTO });
+  });
+
+  app.get('/web/maintenance/status', async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await getMaintenanceStatus());
+  });
+
+  app.get('/web/admin/maintenance', webAuthMiddleware, async (req, res) => {
+    if (!requireSuperadmin(req, res)) return;
+    res.set('Cache-Control', 'no-store');
+    res.json(await getMaintenanceStatus());
+  });
+
+  app.put('/web/admin/maintenance', webAuthMiddleware, async (req, res) => {
+    if (!requireSuperadmin(req, res)) return;
+    const validation = validateMaintenanceUpdate(req.body);
+    if (validation.error) return res.status(400).json({ error: validation.error });
+    res.json(await updateMaintenanceStatus(validation.value));
   });
 
   app.get('/web/me', webAuthMiddleware, async (req, res) => {
@@ -687,54 +1049,120 @@ export default function webRoutes(app) {
     const type = playlistType(req.params.type);
     if (!type || !req.file) return res.status(400).json({ error: 'Archivo de audio requerido' });
 
+    const audioPath = req.file.path || path.join(CANCIONES_DIR, req.file.filename);
+    const suppliedMetadata = {};
+    for (const [field, maxLength] of [['title', 500], ['artist', 255], ['album', 255], ['genre', 255]]) {
+      if (!Object.prototype.hasOwnProperty.call(req.body || {}, field)) continue;
+      const value = req.body[field];
+      if (typeof value !== 'string') {
+        await fsp.rm(audioPath, { force: true }).catch(error => {
+          console.error('[ADMIN] No se pudo limpiar el audio rechazado:', error.message);
+        });
+        return res.status(400).json({ error: `El campo ${field} no es válido` });
+      }
+      suppliedMetadata[field] = value.trim();
+      if (suppliedMetadata[field].length > maxLength || (field === 'title' && !suppliedMetadata[field])) {
+        await fsp.rm(audioPath, { force: true }).catch(error => {
+          console.error('[ADMIN] No se pudo limpiar el audio rechazado:', error.message);
+        });
+        return res.status(400).json({
+          error: field === 'title'
+            ? 'El título es obligatorio y no puede superar los 500 caracteres'
+            : `El campo ${field} no puede superar los ${maxLength} caracteres`,
+        });
+      }
+    }
+
+    let currentAudioPath = audioPath;
+    let song;
+    let connection;
+    let transactionStarted = false;
+    let committed = false;
     try {
       const playlist = await findAdminPlaylist(type, req.params.id);
-      if (!playlist) return res.status(404).json({ error: 'Playlist no encontrada' });
-      const song = await processAudioFile(req.file.filename);
+      if (!playlist) {
+        await fsp.rm(audioPath, { force: true });
+        return res.status(404).json({ error: 'Playlist no encontrada' });
+      }
+      song = await processAudioFile(req.file.filename);
+      const hasField = field => Object.prototype.hasOwnProperty.call(suppliedMetadata, field);
       const pool = await getConnection();
-      let updatedSong = type === 'global' ? song : { ...song, album: song.album || playlist.name };
+      const updatedSong = {
+        ...song,
+        title: hasField('title') ? suppliedMetadata.title : song.title,
+        artist: hasField('artist') ? suppliedMetadata.artist : song.artist,
+        album: hasField('album')
+          ? suppliedMetadata.album
+          : type === 'global' ? song.album : song.album || playlist.name,
+        genre: hasField('genre') ? suppliedMetadata.genre : song.genre || '',
+      };
+      const audioMetadataChanged = updatedSong.title !== song.title
+        || updatedSong.artist !== song.artist
+        || updatedSong.album !== song.album;
+      if (path.extname(req.file.filename).toLowerCase() === '.mp3') {
+        if (audioMetadataChanged) await writeMp3Metadata(currentAudioPath, updatedSong);
+        const preferredFilename = buildMp3Filename(updatedSong, req.file.filename);
+        const renamed = await renameFileToUniqueName(currentAudioPath, preferredFilename);
+        currentAudioPath = renamed.path;
+        updatedSong.filename = renamed.filename;
+        updatedSong.url = `/canciones/${encodeURIComponent(renamed.filename)}`;
+      }
 
+      connection = await pool.getConnection();
+      await connection.beginTransaction();
+      transactionStarted = true;
       if (type === 'global') {
-        await pool.execute(
+        await connection.execute(
           'INSERT INTO songs (id, title, artist, genre, album, duration, filename, url, cover_url, upload_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           [updatedSong.id, updatedSong.title, updatedSong.artist, updatedSong.genre || '', updatedSong.album, updatedSong.duration, updatedSong.filename, updatedSong.url, updatedSong.coverUrl || null, formatDateForMySQL(updatedSong.uploadDate)]
         );
-        return res.status(201).json(updatedSong);
-      }
-
-      if (type === 'folder') {
-        const folderName = safeFileName(playlist.folderName);
-        if (!folderName) return res.status(400).json({ error: 'Carpeta inválida' });
-        const sourceAudio = path.join(CANCIONES_DIR, req.file.filename);
-        const targetAudio = path.join(PLAYLIST_DIR, folderName, req.file.filename);
-        await fsp.rename(sourceAudio, targetAudio);
-        const embeddedCover = path.join(CANCIONES_DIR, `${song.id}.jpg`);
-        const folderCover = path.join(PLAYLIST_DIR, folderName, `pl_${song.id}.jpg`);
-        if (await fsp.access(embeddedCover).then(() => true).catch(() => false)) {
-          await fsp.rename(embeddedCover, folderCover);
-          updatedSong.coverUrl = `/playlist/${encodeURIComponent(folderName)}/pl_${song.id}.jpg`;
-        }
-        updatedSong.url = `/playlist/${encodeURIComponent(folderName)}/${encodeURIComponent(req.file.filename)}`;
       } else {
-        const [existing] = await pool.execute('SELECT id FROM songs WHERE id = ?', [song.id]);
-        if (existing.length) return res.status(409).json({ error: 'La canción ya existe' });
-        await pool.execute(
+        const [existing] = await connection.execute('SELECT id FROM songs WHERE id = ?', [song.id]);
+        if (existing.length) {
+          const error = new Error('La canción ya existe');
+          error.status = 409;
+          throw error;
+        }
+        await connection.execute(
           'INSERT INTO songs (id, title, artist, genre, album, duration, filename, url, cover_url, upload_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           [updatedSong.id, updatedSong.title, updatedSong.artist, updatedSong.genre || '', updatedSong.album, updatedSong.duration, updatedSong.filename, updatedSong.url, updatedSong.coverUrl || null, formatDateForMySQL(updatedSong.uploadDate)]
         );
+        const songs = [...playlist.songs, updatedSong];
+        const storedSongs = songs.map(item => String(item.id));
+        await connection.execute(
+          'UPDATE playlists SET songs = ? WHERE id = ?',
+          [JSON.stringify(storedSongs), playlist.id]
+        );
       }
-
-      const songs = [...playlist.songs, updatedSong];
-      const storedSongs = type === 'manual' ? songs.map(song => String(song.id)) : songs;
-      await pool.execute(
-        `UPDATE ${type === 'folder' ? 'folder_playlists' : 'playlists'} SET songs = ?${type === 'folder' ? ', updated_at = CURRENT_TIMESTAMP' : ''} WHERE id = ?`,
-        [JSON.stringify(storedSongs), playlist.id]
-      );
+      await connection.commit();
+      committed = true;
+      transactionStarted = false;
       console.log(`[DB] Añadida "${updatedSong.title}" a playlist "${playlist.name}"`);
       res.status(201).json(updatedSong);
     } catch (error) {
       console.error('[ADMIN] Error subiendo canción a playlist:', error.message);
-      res.status(500).json({ error: 'No se pudo añadir la canción' });
+      if (transactionStarted && connection) {
+        try {
+          await connection.rollback();
+        } catch (rollbackError) {
+          console.error('[ADMIN] Error revirtiendo la subida de canción:', rollbackError.message);
+        }
+      }
+      if (!committed) {
+        await fsp.rm(currentAudioPath, { force: true }).catch(cleanupError => {
+          console.error('[ADMIN] No se pudo limpiar el audio tras fallar la subida:', cleanupError.message);
+        });
+        if (song?.id) {
+          await fsp.rm(path.join(CANCIONES_DIR, `${song.id}.jpg`), { force: true }).catch(cleanupError => {
+            console.error('[ADMIN] No se pudo limpiar la portada incrustada tras fallar la subida:', cleanupError.message);
+          });
+        }
+      }
+      res.status(error.status || 500).json({
+        error: error.status === 409 ? error.message : 'No se pudo añadir la canción',
+      });
+    } finally {
+      connection?.release();
     }
   });
 
@@ -1133,30 +1561,7 @@ export default function webRoutes(app) {
   });
 
   app.get('/web/stats/me', webAuthMiddleware, async (req, res) => {
-    try {
-      const [listening, daily, mostPlayedSong, mostPlayedPlaylist, mostPlayedArtist, mostPlayedGenre, streak] = await Promise.all([
-        getUserListeningStats(req.webUser.id),
-        getUserDailyListening(req.webUser.id, 30),
-        getMostPlayedSong(req.webUser.id),
-        getMostPlayedPlaylist(req.webUser.id),
-        getMostPlayedArtist(req.webUser.id),
-        getMostPlayedGenre(req.webUser.id),
-        getCurrentStreak(req.webUser.id),
-      ]);
-      res.json({
-        totalListeningSeconds: listening.totalListeningSeconds,
-        totalHours: Math.round((listening.totalListeningSeconds / 3600) * 10) / 10,
-        totalSongsPlayed: listening.totalSongsPlayed,
-        currentStreak: streak,
-        dailyListening: daily,
-        mostPlayedSong,
-        mostPlayedPlaylist,
-        mostPlayedArtist,
-        mostPlayedGenre,
-      });
-    } catch (error) {
-      res.status(500).json({ error: 'Error al obtener tus estadísticas' });
-    }
+    res.status(403).json({ error: 'Las estadísticas personales solo están disponibles en YFitops Wrapped.' });
   });
 
   app.put('/web/version', webAuthMiddleware, async (req, res) => {
@@ -1191,9 +1596,24 @@ export default function webRoutes(app) {
       || !isOptionalSha256(body.pc?.exeSha256)
       || typeof body.pc?.notes !== 'string'
       || body.pc.notes.length > 10000
+      || (body.pc.buildNumber !== undefined && (!Number.isInteger(body.pc.buildNumber) || body.pc.buildNumber < 1))
+      || (
+        body.pc.legacyVersion !== undefined
+        && body.pc.legacyVersion !== null
+        && body.pc.legacyVersion !== ''
+        && !versionPattern.test(body.pc.legacyVersion)
+      )
     ) {
       return res.status(400).json({ error: 'Metadatos de actualización no válidos' });
     }
+    const pcUpdates = {
+      version: body.pc.version,
+      exeUrl: body.pc.exeUrl,
+      exeSha256: body.pc.exeSha256,
+      notes: body.pc.notes,
+    };
+    if (body.pc.buildNumber !== undefined) pcUpdates.buildNumber = body.pc.buildNumber;
+    if (body.pc.legacyVersion !== undefined) pcUpdates.legacyVersion = body.pc.legacyVersion;
     const updated = await writeUpdates({
       version: body.version,
       versionCode: body.versionCode,
@@ -1201,12 +1621,7 @@ export default function webRoutes(app) {
       apkUrl: body.apkUrl,
       apkSha256: body.apkSha256,
       notes: body.notes,
-      pc: {
-        version: body.pc.version,
-        exeUrl: body.pc.exeUrl,
-        exeSha256: body.pc.exeSha256,
-        notes: body.pc.notes,
-      },
+      pc: pcUpdates,
     });
     res.json(updated);
   });
@@ -1214,7 +1629,30 @@ export default function webRoutes(app) {
   app.get('/web/users', webAuthMiddleware, async (req, res) => {
     if (!requireSuperadmin(req, res)) return;
     const users = await readUsers();
-    res.json(users.map(u => ({ id: u.id, username: u.username })));
+    res.json(users.map(u => ({
+      id: u.id,
+      username: u.username,
+      suspended: Boolean(u.suspendedAt),
+      suspendedAt: u.suspendedAt,
+    })));
+  });
+
+  app.post('/web/users/:id/suspend', webAuthMiddleware, async (req, res) => {
+    if (!requireSuperadmin(req, res)) return;
+    if (req.params.id === req.webUser.id) {
+      return res.status(409).json({ error: 'No puedes suspender la cuenta de administración activa' });
+    }
+    const result = await setUserSuspended(req.params.id, true);
+    if (result.notFound) return res.status(404).json({ error: 'Usuario no encontrado' });
+    if (result.forbidden) return res.status(409).json({ error: 'No se puede suspender la cuenta de administración principal' });
+    res.json(result);
+  });
+
+  app.post('/web/users/:id/unsuspend', webAuthMiddleware, async (req, res) => {
+    if (!requireSuperadmin(req, res)) return;
+    const result = await setUserSuspended(req.params.id, false);
+    if (result.notFound) return res.status(404).json({ error: 'Usuario no encontrado' });
+    res.json(result);
   });
 
   app.post('/web/users', webAuthMiddleware, async (req, res) => {
@@ -1370,6 +1808,7 @@ export default function webRoutes(app) {
 
   // ── Estadísticas y logros de un usuario concreto (soporte/admin) ──
   app.get('/web/users/:id/stats', webAuthMiddleware, async (req, res) => {
+    if (req.webUser.role !== 'superadmin') return res.status(403).json({ error: 'Sin permisos' });
     try {
       const [listening, mostPlayedSong, mostPlayedPlaylist, mostPlayedArtist, mostPlayedGenre, streak, achievements] = await Promise.all([
         getUserListeningStats(req.params.id),
@@ -1380,10 +1819,30 @@ export default function webRoutes(app) {
         getCurrentStreak(req.params.id),
         getUserAchievementsView(req.params.id),
       ]);
+      const pool = await getConnection();
+      const connection = await pool.getConnection();
+      let favoriteRows;
+      let yearlyRows;
+      try {
+        [favoriteRows] = await connection.execute(
+          'SELECT JSON_LENGTH(favorites) AS favorites_count FROM users WHERE id = ?',
+          [req.params.id]
+        );
+        [yearlyRows] = await connection.execute(
+          'SELECT total_listening_seconds FROM user_yearly_listening_stats WHERE user_id = ? AND year = ?',
+          [req.params.id, new Date().getUTCFullYear()]
+        );
+      } finally {
+        connection.release();
+      }
       res.json({
+        year: new Date().getUTCFullYear(),
         totalListeningSeconds: listening.totalListeningSeconds,
         totalHours: Math.round((listening.totalListeningSeconds / 3600) * 10) / 10,
+        yearListeningSeconds: Number(yearlyRows[0]?.total_listening_seconds) || 0,
+        yearListeningHours: Math.round(((Number(yearlyRows[0]?.total_listening_seconds) || 0) / 3600) * 10) / 10,
         totalSongsPlayed: listening.totalSongsPlayed,
+        favoritesCount: Number(favoriteRows[0]?.favorites_count) || 0,
         currentStreak: streak,
         mostPlayedSong,
         mostPlayedPlaylist,

@@ -13,6 +13,7 @@ export default function LoginScreen({ onLogin, serverUrl }) {
   const [mustChangePassword, setMustChangePassword] = useState(false);
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loginFailure, setLoginFailure] = useState(null);
   const { colors } = useTheme();
   const t = useT();
   const styles = makeStyles(colors);
@@ -23,6 +24,7 @@ export default function LoginScreen({ onLogin, serverUrl }) {
       return;
     }
     setLoading(true);
+    setLoginFailure(null);
     try {
       const response = await fetch(`${serverUrl}/api/login`, {
         method: 'POST',
@@ -34,6 +36,15 @@ export default function LoginScreen({ onLogin, serverUrl }) {
         try {
           data = await response.json();
         } catch {}
+        if (data?.code === 'ACCOUNT_SUSPENDED') {
+          setLoginFailure({ code: data.code, contact: data.contact });
+          return;
+        }
+        if (data?.code === 'SERVICE_MAINTENANCE') {
+          setLoginFailure({ code: data.code, maintenance: data.maintenance });
+          Alert.alert(t('login.errorTitle'), data.maintenance?.reason || data.error || t('login.errorServer', serverUrl, response.status));
+          return;
+        }
         const message = response.status >= 500
           ? t('login.errorServer', serverUrl, response.status)
           : data?.error || t('login.errorCreds');
@@ -47,7 +58,7 @@ export default function LoginScreen({ onLogin, serverUrl }) {
         setMustChangePassword(true);
         return;
       }
-      onLogin(data.token, data.username);
+      onLogin(data.token, data.username, data.role);
     } catch (e) {
       Alert.alert(t('login.errorConnectionTitle'), t('login.errorConnection', serverUrl, e.message));
     } finally {
@@ -78,13 +89,28 @@ export default function LoginScreen({ onLogin, serverUrl }) {
         return;
       }
       setTemporaryPassword('');
-      onLogin(data.token, data.username);
+      onLogin(data.token, data.username, data.role);
     } catch (error) {
       Alert.alert(t('login.errorConnectionTitle'), t('login.errorConnection', serverUrl, error.message));
     } finally {
       setLoading(false);
     }
   };
+
+  if (loginFailure?.code === 'ACCOUNT_SUSPENDED') {
+    return (
+      <View style={styles.suspendedContainer}>
+        <StatusBar barStyle={colors.statusBar === 'light' ? 'light-content' : 'dark-content'} backgroundColor={colors.bg0} />
+        <View style={styles.suspendedCard}>
+          <Text style={styles.suspendedMessage}>{t('login.suspendedMessage')}</Text>
+          <Text style={styles.suspendedContact}>{loginFailure.contact || t('login.contactUnavailable')}</Text>
+          <TouchableOpacity style={styles.loginBtn} onPress={() => setLoginFailure(null)}>
+            <Text style={styles.loginBtnText}>{t('login.backToSignIn')}</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -112,6 +138,7 @@ export default function LoginScreen({ onLogin, serverUrl }) {
                   placeholderTextColor={colors.textFaint}
                   value={newPassword}
                   onChangeText={setNewPassword}
+                  maxLength={20}
                   secureTextEntry={!showPass}
                   autoCapitalize="none"
                   autoCorrect={false}
@@ -127,6 +154,7 @@ export default function LoginScreen({ onLogin, serverUrl }) {
                   placeholderTextColor={colors.textFaint}
                   value={confirmPassword}
                   onChangeText={setConfirmPassword}
+                  maxLength={20}
                   secureTextEntry={!showPass}
                   autoCapitalize="none"
                   autoCorrect={false}
@@ -191,6 +219,10 @@ export default function LoginScreen({ onLogin, serverUrl }) {
 
 const makeStyles = (c) => StyleSheet.create({
   container: { flex: 1, backgroundColor: c.bg0 },
+  suspendedContainer: { flex: 1, backgroundColor: c.bg0, justifyContent: 'center', paddingHorizontal: 24 },
+  suspendedCard: { backgroundColor: c.bg2, borderWidth: 1, borderColor: c.border, borderRadius: 18, padding: 24, gap: 18, alignItems: 'center' },
+  suspendedMessage: { color: c.text, fontSize: 20, fontWeight: '800', lineHeight: 28, textAlign: 'center' },
+  suspendedContact: { color: c.textDim, fontSize: 16, lineHeight: 23, textAlign: 'center' },
   inner: { flex: 1, justifyContent: 'center', paddingHorizontal: 32 },
   logoWrap: { alignItems: 'center', marginBottom: 52 },
   logoCircle: { width: 110, height: 110, borderRadius: 55, overflow: 'hidden', marginBottom: 20, borderWidth: 2, borderColor: '#1ed76066' },

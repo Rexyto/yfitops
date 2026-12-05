@@ -15,7 +15,7 @@ type Notice = {
 };
 type Task = {
   id: string;
-  type: 'library-sync' | 'folder-playlist-sync' | 'artwork-refresh' | 'missing-cover-fill' | 'batch-upload' | 'mp3-rename-import';
+  type: 'library-sync' | 'folder-playlist-sync' | 'artwork-refresh' | 'missing-cover-fill' | 'wrapped-precompile-all' | 'batch-upload' | 'mp3-rename-import';
   state: string;
   progress?: { current: number; total: number };
   details?: unknown;
@@ -62,6 +62,7 @@ function durationLabel(seconds: number | null) {
 function taskLabel(type: Task['type']) {
   if (type === 'batch-upload') return 'Carga por lotes';
   if (type === 'mp3-rename-import') return 'Actualización de nombres y géneros';
+  if (type === 'wrapped-precompile-all') return 'Precompilación de Wrapped';
   return taskTypes.find(task => task.value === type)?.label || type;
 }
 
@@ -257,6 +258,151 @@ export function NoticeManager() {
       <textarea id="update-message" className="input ops-textarea" value={updateMessage} required maxLength={4000} onChange={event => setUpdateMessage(event.target.value)} />
       <div className="ops-form-actions"><button type="button" className="btn btn-secondary" onClick={() => setUpdateId('')}>Cancelar</button><button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Publicando…' : 'Publicar actualización'}</button></div>
     </form>}
+  </section>;
+}
+
+type MaintenanceStatus = { active: boolean; reason: string; scheduledAt: string | null };
+
+function localDateTimeValue(value: string | null) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+export function MaintenanceManager() {
+  const [status, setStatus] = useState<MaintenanceStatus>({ active: false, reason: '', scheduledAt: null });
+  const [scheduledAtInput, setScheduledAtInput] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const response = await fetch('/web/admin/maintenance', { credentials: 'include' });
+      if (!response.ok) throw new Error(await responseError(response, 'No se pudo cargar la configuración de mantenimiento.'));
+      const data = await response.json() as MaintenanceStatus;
+      setStatus(data);
+      setScheduledAtInput(localDateTimeValue(data.scheduledAt));
+      setError('');
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'No se pudo cargar la configuración de mantenimiento.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const persist = async (nextStatus: MaintenanceStatus, successMessage: string) => {
+    setSaving(true);
+    setError('');
+    setMessage('');
+    try {
+      const response = await fetch('/web/admin/maintenance', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(nextStatus),
+      });
+      if (!response.ok) throw new Error(await responseError(response, 'No se pudo guardar el mantenimiento.'));
+      const updated = await response.json() as MaintenanceStatus;
+      setStatus(updated);
+      setScheduledAtInput(localDateTimeValue(updated.scheduledAt));
+      setMessage(successMessage);
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'No se pudo guardar el mantenimiento.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const save = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError('');
+    setMessage('');
+    const scheduledDate = scheduledAtInput ? new Date(scheduledAtInput) : null;
+    if (scheduledDate && Number.isNaN(scheduledDate.getTime())) {
+      setError('La fecha programada no es válida.');
+      return;
+    }
+    void persist({
+      ...status,
+      scheduledAt: scheduledDate ? scheduledDate.toISOString() : null,
+    }, 'Configuración de mantenimiento guardada.');
+  };
+
+  const disableMaintenance = () => {
+    void persist({ ...status, active: false }, 'Modo mantenimiento desactivado; el aviso programado se conserva.');
+  };
+
+  const cancelScheduledMaintenance = () => {
+    void persist({ ...status, scheduledAt: null }, 'Aviso de mantenimiento programado cancelado.');
+  };
+
+  return <section className="ops-workspace" aria-labelledby="maintenance-manager-title">
+    <div className="admin-section-heading">
+      <div>
+        <h2 id="maintenance-manager-title">Mantenimiento del servicio</h2>
+        <p>El modo activo bloquea el uso de las aplicaciones para las cuentas normales. Un aviso programado solo informa de la fecha y permite seguir usando el servicio.</p>
+      </div>
+      <button type="button" className="btn btn-secondary" onClick={() => void load()} disabled={loading || saving}>Actualizar</button>
+    </div>
+    {error && <div className="alert alert-error" role="alert">{error}</div>}
+    {message && <div className="ops-success" role="status">{message}</div>}
+    <form className="ops-form ops-panel" onSubmit={save} aria-label="Configuración de mantenimiento">
+      <label className="ops-toggle-row">
+        <input
+          type="checkbox"
+          checked={status.active}
+          disabled={loading || saving}
+          onChange={event => setStatus(current => ({ ...current, active: event.target.checked }))}
+        />
+        <span><strong>Activar modo mantenimiento</strong><small>Impide que las cuentas normales inicien sesión o usen las aplicaciones.</small></span>
+      </label>
+      <label htmlFor="maintenance-reason">Motivo (opcional)</label>
+      <textarea
+        id="maintenance-reason"
+        className="input ops-textarea"
+        value={status.reason}
+        maxLength={500}
+        disabled={loading || saving}
+        onChange={event => setStatus(current => ({ ...current, reason: event.target.value }))}
+      />
+      <label htmlFor="maintenance-scheduled-at">Fecha y hora del aviso programado (opcional)</label>
+      <input
+        id="maintenance-scheduled-at"
+        className="input"
+        type="datetime-local"
+        value={scheduledAtInput}
+        disabled={loading || saving}
+        onChange={event => setScheduledAtInput(event.target.value)}
+      />
+      {status.scheduledAt && <p className="admin-muted">Aviso actual: {dateLabel(status.scheduledAt)}. El aviso programado no activa el modo mantenimiento automáticamente.</p>}
+      <div className="ops-form-actions">
+        <button type="submit" className="btn btn-primary" disabled={loading || saving}>
+          {saving ? 'Guardando…' : 'Guardar configuración'}
+        </button>
+        {status.active && <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={loading || saving}
+          onClick={disableMaintenance}
+        >
+          Desactivar mantenimiento
+        </button>}
+        {(status.scheduledAt || scheduledAtInput) && <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={loading || saving}
+          onClick={cancelScheduledMaintenance}
+        >
+          Cancelar aviso programado
+        </button>}
+      </div>
+      {status.active && <p className="ops-upload-error" role="status">El servicio está en mantenimiento para las cuentas normales.</p>}
+    </form>
   </section>;
 }
 
@@ -630,7 +776,9 @@ export function TaskManager() {
     }
   };
 
-  return <section className="ops-workspace" aria-labelledby="task-manager-title">
+  return <div className="ops-workspace">
+    <MaintenanceManager />
+    <section aria-labelledby="task-manager-title">
     <div className="admin-section-heading">
       <div><h2 id="task-manager-title">Tareas</h2><p>Inicia procesos del servidor y consulta su avance. El estado se actualiza automáticamente.</p></div>
       <button type="button" className="btn btn-secondary" onClick={() => void loadTasks()} disabled={loading}>Actualizar</button>
@@ -843,6 +991,12 @@ export function TaskManager() {
           {task.type === 'missing-cover-fill' && typeof details.currentSong === 'string' && <p className="ops-upload-hint">
             Buscando portada: {details.currentSong}
           </p>}
+          {task.type === 'wrapped-precompile-all' && <p className="ops-upload-hint" aria-live="polite">
+            {typeof details.generated === 'number' ? details.generated : 0} vídeos generados · {typeof details.reused === 'number' ? details.reused : 0} ya disponibles · {typeof details.failed === 'number' ? details.failed : 0} errores
+          </p>}
+          {task.type === 'wrapped-precompile-all' && typeof details.currentUsername === 'string' && isTaskActive(task.state) && <p className="ops-upload-hint">
+            Precompilando Wrapped para {details.currentUsername}…
+          </p>}
           {canControl && <div className="ops-item-actions" aria-label="Controles de la tarea">
             {['queued', 'running'].includes(taskState) && <button type="button" className="btn btn-secondary" disabled={controllingTaskId === task.id} onClick={() => void controlTask(task, 'pause')}>Pausar</button>}
             {['paused', 'pausing'].includes(taskState) && <button type="button" className="btn btn-secondary" disabled={controllingTaskId === task.id} onClick={() => void controlTask(task, 'resume')}>Reanudar</button>}
@@ -874,5 +1028,6 @@ export function TaskManager() {
         </article>;
       })}
     </div>
-  </section>;
+    </section>
+  </div>;
 }

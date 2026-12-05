@@ -2,7 +2,7 @@ import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
 import Icon from '../components/Icon';
-import { View, FlatList, StyleSheet, TouchableOpacity, Text, Image, StatusBar, TextInput, ScrollView, Modal, Alert } from 'react-native';
+import { ActivityIndicator, View, FlatList, StyleSheet, TouchableOpacity, Text, Image, StatusBar, TextInput, ScrollView, Modal, Alert, Share } from 'react-native';
 import ProfileAvatarButton from '../components/ProfileAvatarButton';
 import { MusicContext } from '../context/MusicContext';
 import { useSettings } from '../context/SettingsContext';
@@ -34,12 +34,11 @@ const getGenrePalette = name => {
 };
 
 export default function SongsScreen({ onOpenProfile, onOpenPlaylist }) {
-  const { songs, playlists, profile, updatePlaylist, playSong, toggleFavorite, favorites, currentSong, SERVER_URL, fetchSongs, loadPlaylists, fetchFolderPlaylists, addToQueue, isRadioActive, radioLoading, radioError, startRadio, stopRadio } = useContext(MusicContext);
+  const { songs, playlists, profile, updatePlaylist, playSong, toggleFavorite, favorites, currentSong, SERVER_URL, loadPlaylists, addToQueue, shareSong, isRadioActive, radioLoading, radioError, startRadio, stopRadio } = useContext(MusicContext);
   const { downloadedSongIds } = useSettings();
   const { colors } = useTheme();
   const t = useT();
   const styles = makeStyles(colors);
-  const [syncing, setSyncing] = useState(false);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [browseCategory, setBrowseCategory] = useState('songs');
@@ -242,21 +241,43 @@ export default function SongsScreen({ onOpenProfile, onOpenPlaylist }) {
       .catch(error => console.warn('No se pudo borrar el historial de búsqueda:', error.message));
   };
 
-  const handleSync = async () => {
-    setSyncing(true);
-    try {
-      await Promise.all([fetchSongs(), loadPlaylists(), fetchFolderPlaylists()]);
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   const handleRadioPress = () => {
     if (isRadioActive) {
       stopRadio();
       return;
     }
     startRadio().catch(error => Alert.alert(t('radio.title'), error.message || t('radio.start')));
+  };
+
+  const handleShareSong = async (song, event) => {
+    event?.stopPropagation();
+    try {
+      const { shareUrl } = await shareSong(song.id);
+      if (!shareUrl) throw new Error(t('songs.shareError'));
+      await Share.share({ message: shareUrl, url: shareUrl });
+    } catch (error) {
+      Alert.alert(t('login.errorTitle'), error.message || t('songs.shareError'));
+    }
+  };
+
+  const handlePlaylistUpdateError = (error, playlistId) => {
+    if (error.code !== 'PLAYLIST_EDIT_CONFLICT') {
+      Alert.alert(t('login.errorTitle'), error.message || t('playlists.loadError'));
+      return;
+    }
+    Alert.alert('Conflicto de edición', error.message, [
+      { text: 'Mantener cambios', style: 'cancel' },
+      {
+        text: 'Recargar última versión',
+        onPress: async () => {
+          await loadPlaylists();
+          setAddingSong(null);
+          if (playlistId) {
+            Alert.alert('Playlist actualizada', 'Vuelve a abrir la playlist para revisar su contenido.');
+          }
+        },
+      },
+    ]);
   };
 
   const handleSearchChange = value => {
@@ -279,7 +300,7 @@ export default function SongsScreen({ onOpenProfile, onOpenPlaylist }) {
       setAddingSong(null);
       Alert.alert(t('songs.addedToPlaylist', playlist.name));
     } catch (error) {
-      Alert.alert(t('login.errorTitle'), error.message || t('playlists.loadError'));
+      handlePlaylistUpdateError(error, playlist.id);
     } finally {
       setAddingToPlaylist(false);
     }
@@ -338,6 +359,14 @@ export default function SongsScreen({ onOpenProfile, onOpenPlaylist }) {
           accessibilityLabel={t('songs.addToPlaylist')}
         >
           <Icon name="list" size={18} color={colors.textDim} />
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={event => handleShareSong(item, event)}
+          style={styles.favBtn}
+          accessibilityRole="button"
+          accessibilityLabel={t('songs.share')}
+        >
+          <Icon name="share-outline" size={18} color={colors.textDim} />
         </TouchableOpacity>
         <TouchableOpacity onPress={() => toggleFavorite(item.id)} style={styles.favBtn} accessibilityRole="button" accessibilityLabel={t(isFav ? 'player.removeFavorite' : 'player.addFavorite')} accessibilityState={{ selected: isFav }}>
           <Icon name={isFav ? 'heart' : 'heart-outline'} size={18} color={isFav ? '#1ed760' : colors.textDim} />
@@ -431,11 +460,6 @@ export default function SongsScreen({ onOpenProfile, onOpenPlaylist }) {
             ? t('search.categoryArtists')
             : browseCategory === 'genres' ? t('search.categoryGenres') : t('songs.title'))}
         </Text>
-        <View style={styles.headerRight}>
-          <TouchableOpacity onPress={handleSync} style={styles.headerIconButton} disabled={syncing} accessibilityRole="button" accessibilityLabel={t('songs.sync')}>
-            <Icon name={syncing ? 'reload' : 'refresh-outline'} size={20} color={syncing ? '#1ed760' : colors.text} />
-          </TouchableOpacity>
-        </View>
       </View>
 
       <View style={styles.searchBox}>
@@ -523,11 +547,17 @@ export default function SongsScreen({ onOpenProfile, onOpenPlaylist }) {
                   style={styles.exploreCategorySurface}
                 >
                   <View style={[styles.exploreCategoryIcon, isRadioActive && styles.exploreCategoryIconActive]}>
-                    <Icon name={radioLoading ? 'radio-outline' : isRadioActive ? 'stop' : 'play'} size={19} color="#fff" />
+                    {radioLoading
+                      ? <ActivityIndicator size="small" color="#fff" />
+                      : <Icon name={isRadioActive ? 'stop' : 'play'} size={19} color="#fff" />}
                   </View>
-                  <Text style={styles.exploreCategoryTitle} numberOfLines={1}>{t('search.categoryMusic')}</Text>
+                  <Text style={styles.exploreCategoryTitle} numberOfLines={1}>{t('radio.title')}</Text>
                   <Text style={styles.exploreCategorySubtitle} numberOfLines={1}>
-                    {radioError || (radioLoading ? t('radio.loading') : isRadioActive && currentSong ? currentSong.title : t('radio.title'))}
+                    {radioError || (radioLoading
+                      ? t('radio.loading')
+                      : isRadioActive && currentSong
+                        ? t('radio.playingTrack', currentSong.title)
+                        : t('radio.startHint'))}
                   </Text>
                 </LinearGradient>
               </TouchableOpacity>
@@ -649,8 +679,6 @@ const makeStyles = (c) => StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingTop: 52, paddingBottom: 16, gap: 12 },
   headerTitle: { flex: 1, fontSize: 28, fontWeight: '800', color: c.text, letterSpacing: -0.5 },
   artistBackButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', marginLeft: -8 },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  headerIconButton: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   searchBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', marginHorizontal: 18, borderRadius: 7, paddingHorizontal: 13, minHeight: 54, marginBottom: 8 },
   searchGlyph: { marginRight: 9, flexShrink: 0 },
   searchInput: { flex: 1, color: '#121212', fontSize: 15, fontWeight: '500' },

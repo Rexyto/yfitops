@@ -7,6 +7,8 @@ import { Directory, File, Paths } from 'expo-file-system';
 const LANG_KEY = 'yfitops_language';
 const PROFILE_PIC_KEY = 'yfitops_profile_picture_uri';
 const OFFLINE_PLAYLISTS_KEY = 'yfitops_offline_playlists';
+const DOWNLOAD_RULES_KEY = 'yfitops_download_rules';
+const DEFAULT_DOWNLOAD_RULES = { wifiOnly: false, maxSongsPerPlaylist: 0, autoSaveNewTracks: false };
 
 const downloadsDir = new Directory(Paths.document, 'yfitops-downloads');
 let downloadedFilesBySongId = new Map();
@@ -33,6 +35,20 @@ async function writeOfflinePlaylists(list) {
   try { await AsyncStorage.setItem(OFFLINE_PLAYLISTS_KEY, JSON.stringify(list)); } catch {}
 }
 
+async function readDownloadRules() {
+  try {
+    const saved = JSON.parse(await AsyncStorage.getItem(DOWNLOAD_RULES_KEY) || 'null');
+    const maxSongs = Number(saved?.maxSongsPerPlaylist);
+    return {
+      wifiOnly: saved?.wifiOnly === true,
+      maxSongsPerPlaylist: [0, 50, 100, 250].includes(maxSongs) ? maxSongs : DEFAULT_DOWNLOAD_RULES.maxSongsPerPlaylist,
+      autoSaveNewTracks: saved?.autoSaveNewTracks === true,
+    };
+  } catch {
+    return DEFAULT_DOWNLOAD_RULES;
+  }
+}
+
 function findDownloadedFile(songId) {
   ensureDownloadsDir();
   const id = String(songId);
@@ -53,6 +69,8 @@ export function SettingsProvider({ children }) {
   const [language, setLanguageState] = useState('es');
   const [profilePicture, setProfilePicture] = useState(null);
   const [isOnline, setIsOnline] = useState(true);
+  const [isWifi, setIsWifi] = useState(false);
+  const [downloadRules, setDownloadRulesState] = useState(DEFAULT_DOWNLOAD_RULES);
   const [offlinePlaylists, setOfflinePlaylists] = useState([]);
   const [downloadedSongIds, setDownloadedSongIds] = useState([]);
   const [cacheBytes, setCacheBytes] = useState(0);
@@ -69,6 +87,7 @@ export function SettingsProvider({ children }) {
         const savedLang = await AsyncStorage.getItem(LANG_KEY);
         if (savedLang === 'en' || savedLang === 'es') setLanguageState(savedLang);
       } catch {}
+      setDownloadRulesState(await readDownloadRules());
       try {
         const savedPic = await AsyncStorage.getItem(PROFILE_PIC_KEY);
         if (savedPic) {
@@ -82,6 +101,10 @@ export function SettingsProvider({ children }) {
 
     const unsubscribeNet = NetInfo.addEventListener(state => {
       setIsOnline(!!(state.isConnected && state.isInternetReachable !== false));
+      setIsWifi(state.type === 'wifi');
+    });
+    NetInfo.fetch().then(state => setIsWifi(state.type === 'wifi')).catch(error => {
+      console.warn('No se pudo detectar el tipo de conexión:', error.message);
     });
 
     return () => unsubscribeNet();
@@ -90,6 +113,18 @@ export function SettingsProvider({ children }) {
   const setLanguage = async (lang) => {
     setLanguageState(lang);
     try { await AsyncStorage.setItem(LANG_KEY, lang); } catch {}
+  };
+
+  const setDownloadRules = async (rules) => {
+    const next = {
+      wifiOnly: rules?.wifiOnly === true,
+      maxSongsPerPlaylist: [0, 50, 100, 250].includes(Number(rules?.maxSongsPerPlaylist))
+        ? Number(rules.maxSongsPerPlaylist)
+        : DEFAULT_DOWNLOAD_RULES.maxSongsPerPlaylist,
+      autoSaveNewTracks: rules?.autoSaveNewTracks === true,
+    };
+    await AsyncStorage.setItem(DOWNLOAD_RULES_KEY, JSON.stringify(next));
+    setDownloadRulesState(next);
   };
 
   // ── Foto de perfil ────────────────────────────────────────────
@@ -165,30 +200,29 @@ export function SettingsProvider({ children }) {
   const downloadPlaylist = async (meta, songsForPlaylist) => {
     const { id } = meta;
     if (downloadingIds.includes(id)) return;
+    const network = await NetInfo.fetch();
+    const connectedToWifi = network.type === 'wifi' && network.isConnected !== false;
+    setIsWifi(connectedToWifi);
+    if (downloadRules.wifiOnly && !connectedToWifi) {
+      throw new Error('wifi-required');
+    }
+    const selectedSongs = downloadRules.maxSongsPerPlaylist
+      ? songsForPlaylist.slice(0, downloadRules.maxSongsPerPlaylist)
+      : songsForPlaylist;
     ensureDownloadsDir();
     setDownloadingIds(prev => [...prev, id]);
-    setDownloadProgress(prev => ({ ...prev, [id]: { done: 0, total: songsForPlaylist.length } }));
+    setDownloadProgress(prev => ({ ...prev, [id]: { done: 0, total: selectedSongs.length } }));
 
     try {
-      for (let i = 0; i < songsForPlaylist.length; i++) {
-        const song = songsForPlaylist[i];
+      for (let i = 0; i < selectedSongs.length; i++) {
+        const song = selectedSongs[i];
         const already = findDownloadedFile(song.id);
         if (!already) {
-          try {
-            const ext = (song.url?.split('.').pop() || 'mp3').split('?')[0];
-            const target = new File(downloadsDir, `${song.id}.${ext}`);
-            // Descargamos directamente con el nombre final (<songId>.<ext>) en vez
-            // de dejar que expo-file-system elija el nombre (lo saca de las
-            // cabeceras de la respuesta del servidor, que no siempre coincide con
-            // la URL) y luego intentar adivinarlo para renombrarlo — eso fallaba
-            // en silencio y dejaba el archivo real con un nombre que nunca
-            // volvíamos a encontrar.
-            await File.downloadFileAsync(song._fullUrl, target, { idempotent: true });
-          } catch (e) {
-            console.log('download error:', song.id, e.message);
-          }
+          const ext = (song.url?.split('.').pop() || 'mp3').split('?')[0];
+          const target = new File(downloadsDir, `${song.id}.${ext}`);
+          await File.downloadFileAsync(song._fullUrl, target, { idempotent: true });
         }
-        setDownloadProgress(prev => ({ ...prev, [id]: { done: i + 1, total: songsForPlaylist.length } }));
+        setDownloadProgress(prev => ({ ...prev, [id]: { done: i + 1, total: selectedSongs.length } }));
       }
 
       const list = await readOfflinePlaylists();
@@ -198,7 +232,7 @@ export function SettingsProvider({ children }) {
           id: meta.id, name: meta.name, type: meta.type,
           coverColor: meta.coverColor || null, coverUrl: meta.coverUrl || null,
           totalDuration: meta.totalDuration || null,
-          songs: songsForPlaylist.map(s => ({ id: s.id, title: s.title, artist: s.artist, duration: s.duration, coverUrl: s.coverUrl || null })),
+          songs: selectedSongs.map(s => ({ id: s.id, title: s.title, artist: s.artist, duration: s.duration, coverUrl: s.coverUrl || null })),
           downloadedAt: Date.now(),
         },
       ];
@@ -241,7 +275,7 @@ export function SettingsProvider({ children }) {
     <SettingsContext.Provider value={{
       language, setLanguage,
       profilePicture, uploadProfilePicture, removeProfilePicture,
-      isOnline,
+      isOnline, isWifi, downloadRules, setDownloadRules,
       offlinePlaylists, downloadedSongIds, cacheBytes, cacheSizeLabel,
       downloadingIds, downloadProgress,
       isPlaylistDownloaded, downloadPlaylist, removeOfflinePlaylist, clearCache,

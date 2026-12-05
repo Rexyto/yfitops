@@ -4,7 +4,7 @@ import { getConnection } from './mysql.js';
 import { CONTACTO, PROFILE_COVERS_DIR, PUBLIC_WEB_URL } from './config.js';
 import { uploadMemoryImage } from './upload.js';
 import { convertImageToWebp } from './covers.js';
-import { getRecentSongPlays, getUserListeningStats } from './userStats.js';
+import { getRecentSongPlays } from './userStats.js';
 
 const asyncRoute = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 
@@ -13,7 +13,7 @@ export function registerUserAccountRoutes(app, prefix, middleware, getUser) {
     const user = getUser(req);
     const connection = await getConnection();
     const [rows] = await connection.execute(
-      'SELECT avatar_url, bio, is_public, share_stats FROM user_profiles WHERE user_id = ?',
+      'SELECT avatar_url, bio, is_public FROM user_profiles WHERE user_id = ?',
       [user.id]
     );
     res.json({
@@ -22,34 +22,31 @@ export function registerUserAccountRoutes(app, prefix, middleware, getUser) {
       avatarUrl: rows[0]?.avatar_url || null,
       bio: rows[0]?.bio || '',
       isPublic: Boolean(rows[0]?.is_public),
-      shareStats: Boolean(rows[0]?.share_stats),
+      shareStats: false,
       contactEmail: CONTACTO,
     });
   }));
 
   app.put(`${prefix}/profile`, middleware, asyncRoute(async (req, res) => {
-    const { bio, isPublic, shareStats } = req.body || {};
-    if (typeof bio !== 'string' || typeof isPublic !== 'boolean' || typeof shareStats !== 'boolean') {
+    const { bio, isPublic } = req.body || {};
+    if (typeof bio !== 'string' || typeof isPublic !== 'boolean') {
       return res.status(400).json({ error: 'Los datos de privacidad del perfil no son válidos' });
     }
     if (bio.length > 500) return res.status(400).json({ error: 'La biografía no puede superar 500 caracteres' });
-    if (shareStats && !isPublic) {
-      return res.status(400).json({ error: 'El perfil debe ser público para compartir las estadísticas' });
-    }
 
     const user = getUser(req);
     const connection = await getConnection();
     const normalizedBio = bio.trim() || null;
     await connection.execute(
-      `INSERT INTO user_profiles (user_id, bio, is_public, share_stats) VALUES (?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE bio = VALUES(bio), is_public = VALUES(is_public), share_stats = VALUES(share_stats)`,
-      [user.id, normalizedBio, isPublic ? 1 : 0, shareStats ? 1 : 0]
+      `INSERT INTO user_profiles (user_id, bio, is_public, share_stats) VALUES (?, ?, ?, 0)
+       ON DUPLICATE KEY UPDATE bio = VALUES(bio), is_public = VALUES(is_public), share_stats = 0`,
+      [user.id, normalizedBio, isPublic ? 1 : 0]
     );
     res.json({
       username: user.username,
       bio: normalizedBio || '',
       isPublic,
-      shareStats,
+      shareStats: false,
       shareUrl: isPublic ? `${PUBLIC_WEB_URL}/profile/${encodeURIComponent(user.username)}` : null,
     });
   }));
@@ -58,7 +55,7 @@ export function registerUserAccountRoutes(app, prefix, middleware, getUser) {
     app.get('/api/public-profile/:username', asyncRoute(async (req, res) => {
       const connection = await getConnection();
       const [rows] = await connection.execute(
-        `SELECT u.id, u.username, p.avatar_url, p.bio, p.is_public, p.share_stats
+        `SELECT u.id, u.username, p.avatar_url, p.bio, p.is_public
          FROM users u
          LEFT JOIN user_profiles p ON p.user_id = u.id
          WHERE u.username = ? LIMIT 1`,
@@ -72,7 +69,6 @@ export function registerUserAccountRoutes(app, prefix, middleware, getUser) {
         avatarUrl: profile.avatar_url || null,
         bio: profile.bio || '',
       };
-      if (profile.share_stats) result.stats = await getUserListeningStats(profile.id);
       res.set('Cache-Control', 'no-store');
       res.json(result);
     }));

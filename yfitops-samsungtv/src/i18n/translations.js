@@ -8,6 +8,8 @@
 
 const es = {
   'app.loading': 'Cargando...',
+  'maintenance.active': 'El servicio está temporalmente en mantenimiento',
+  'maintenance.scheduled': (date) => `Hay un mantenimiento programado para ${date}.`,
 
   // Sidebar / navegación
   'nav.songs': 'Biblioteca',
@@ -35,9 +37,24 @@ const es = {
   'login.username': 'Usuario',
   'login.password': 'Contraseña',
   'login.signIn': 'Iniciar sesión',
+  'login.methods': 'Método de inicio de sesión',
+  'login.passwordOption': 'Contraseña',
+  'login.qrOption': 'Código QR',
+  'login.qrCreating': 'Preparando un código QR seguro…',
+  'login.qrPending': 'Escanea este código desde Seguridad en la app Android.',
+  'login.qrApproved': 'Inicio de sesión aprobado.',
+  'login.qrRejected': 'La solicitud fue rechazada. Puedes generar otro código.',
+  'login.qrExpired': 'El código QR ha caducado. Vuelve a abrir esta opción para generar otro.',
+  'login.qrError': 'No se pudo completar el inicio de sesión QR. Inténtalo de nuevo.',
+  'login.qrMissingToken': 'El servidor aprobó la solicitud, pero no devolvió un token de sesión.',
+  'login.qrCancel': 'Cancelar',
+  'login.qrExpires': (time) => `Válido hasta ${time}`,
   'login.signingIn': '...',
   'login.errorEmpty': 'Rellena usuario y contraseña',
   'login.errorConnection': 'Error de conexión',
+  'login.suspendedMessage': 'Has sido suspendido por un administrador. Por favor, contacta con:',
+  'login.contactUnavailable': 'Contacto no disponible',
+  'login.backToSignIn': 'Volver al inicio de sesión',
   'login.showPassword': 'Mostrar contraseña',
   'login.hidePassword': 'Ocultar contraseña',
   'login.tvHint': 'Usa las flechas del mando para moverte y OK para seleccionar',
@@ -45,7 +62,7 @@ const es = {
   'login.newPassword': 'Nueva contraseña',
   'login.confirmPassword': 'Confirmar contraseña',
   'login.changePassword': 'Guardar contraseña nueva',
-  'login.passwordRules': 'Mínimo 12 caracteres, sin espacios y con 3 tipos de caracteres.',
+  'login.passwordRules': 'Mínimo 8 y máximo 20 caracteres, sin espacios y con 3 tipos de caracteres.',
   'login.passwordMismatch': 'Las contraseñas no coinciden',
 
   // Changelog
@@ -233,6 +250,8 @@ const es = {
 
 const en = {
   'app.loading': 'Loading...',
+  'maintenance.active': 'The service is temporarily under maintenance',
+  'maintenance.scheduled': (date) => `Maintenance is scheduled for ${date}.`,
 
   // Sidebar / navigation
   'nav.songs': 'Library',
@@ -260,9 +279,24 @@ const en = {
   'login.username': 'Username',
   'login.password': 'Password',
   'login.signIn': 'Sign in',
+  'login.methods': 'Sign-in method',
+  'login.passwordOption': 'Password',
+  'login.qrOption': 'QR code',
+  'login.qrCreating': 'Preparing a secure QR code…',
+  'login.qrPending': 'Scan this code from Security in the Android app.',
+  'login.qrApproved': 'Sign-in approved.',
+  'login.qrRejected': 'The request was rejected. You can generate another code.',
+  'login.qrExpired': 'The QR code expired. Reopen this option to generate another.',
+  'login.qrError': 'QR sign-in failed. Please try again.',
+  'login.qrMissingToken': 'The server approved the request but did not return a session token.',
+  'login.qrCancel': 'Cancel',
+  'login.qrExpires': (time) => `Valid until ${time}`,
   'login.signingIn': '...',
   'login.errorEmpty': 'Fill in your username and password',
   'login.errorConnection': 'Connection error',
+  'login.suspendedMessage': 'Your account has been suspended by an administrator. Please contact:',
+  'login.contactUnavailable': 'Contact unavailable',
+  'login.backToSignIn': 'Back to sign in',
   'login.showPassword': 'Show password',
   'login.hidePassword': 'Hide password',
   'login.tvHint': 'Use the remote\'s arrows to move and OK to select',
@@ -270,7 +304,7 @@ const en = {
   'login.newPassword': 'New password',
   'login.confirmPassword': 'Confirm password',
   'login.changePassword': 'Save new password',
-  'login.passwordRules': 'At least 12 characters, no spaces, and 3 character types.',
+  'login.passwordRules': 'At least 8 and at most 20 characters, no spaces, and 3 character types.',
   'login.passwordMismatch': 'Passwords do not match',
 
   // Changelog

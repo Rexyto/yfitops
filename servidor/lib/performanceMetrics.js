@@ -55,16 +55,21 @@ export function measureAudioDownload(req, res, next) {
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
     const responseBytes = Number.parseInt(res.getHeader('content-length') || '', 10);
     const userAgent = req.headers['user-agent'] || '';
-    const requestedPlatform = req.query.yfitops_client;
-    const platform = platforms.has(requestedPlatform)
-      ? requestedPlatform
-      : /tizen|smart-tv/i.test(userAgent)
+    const requestedPlatform = req.headers['x-yfitops-client'] || req.query.yfitops_client;
+    const normalizedRequestedPlatform = String(requestedPlatform || '').trim().toLowerCase();
+    const platform = platforms.has(normalizedRequestedPlatform)
+      ? normalizedRequestedPlatform
+      : /YFitops-TV|Tizen|Smart-TV|HbbTV/i.test(userAgent)
         ? 'tv'
-        : /electron/i.test(userAgent)
+        : /Electron/i.test(userAgent)
           ? 'pc'
-          : /android|exoplayer/i.test(userAgent)
+          : /Android|ExoPlayer|okhttp/i.test(userAgent)
             ? 'android'
-            : 'unknown';
+            : /YFitops-PC|Windows|Linux/i.test(userAgent)
+              ? 'pc'
+              : /Mozilla|Chrome|Safari|Firefox|Edge/i.test(userAgent)
+                ? 'web'
+                : 'unknown';
     recordPerformanceMetric({
       metricType: 'download',
       platform,

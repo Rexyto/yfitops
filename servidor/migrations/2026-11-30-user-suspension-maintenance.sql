@@ -1,0 +1,13 @@
+ALTER TABLE users
+  ADD COLUMN suspended_at DATETIME NULL;
+
+CREATE TABLE IF NOT EXISTS service_maintenance (
+  id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+  active TINYINT(1) NOT NULL DEFAULT 0,
+  reason VARCHAR(500) NOT NULL DEFAULT '',
+  scheduled_at DATETIME NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+INSERT IGNORE INTO service_maintenance (id, active, reason, scheduled_at)
+VALUES (1, 0, '', NULL);

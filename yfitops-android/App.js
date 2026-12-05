@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AppState, Linking, NativeModules, Platform, View, Text, TouchableOpacity, ActivityIndicator, Modal, StyleSheet, ScrollView } from 'react-native';
+import { AppState, Image, Linking, NativeModules, Platform, View, Text, TouchableOpacity, ActivityIndicator, Modal, StyleSheet, ScrollView } from 'react-native';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as SplashScreen from 'expo-splash-screen';
@@ -14,31 +14,40 @@ import { SettingsProvider, useSettings } from './src/context/SettingsContext';
 import { useT } from './src/i18n';
 import AchievementToast from './src/components/AchievementToast';
 import RateLimitWarningToast from './src/components/RateLimitWarningToast';
+import AndroidWidgetBridge from './src/components/AndroidWidgetBridge';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 const SERVER_URL = process.env.EXPO_PUBLIC_SERVER_URL || 'https://yfitops.duckdns.org';
-const APP_VERSION = Constants.expoConfig?.version || '1.5.0';
-const APP_VERSION_CODE = Constants.expoConfig?.android?.versionCode || 9;
+const APP_VERSION = Constants.expoConfig?.version || '1.6.5';
+const APP_VERSION_CODE = Constants.expoConfig?.android?.versionCode || 25;
 const updater = NativeModules.YfitopsUpdater;
 
 function getSharedPlaylistToken(value) {
   try {
     const url = new URL(value);
-    if (url.protocol === 'yfitops:' && ['playlist', 'collaborator'].includes(url.hostname)) {
+    const validToken = (type, token) => ['song', 'wrapped'].includes(type)
+      ? /^[A-Za-z0-9_-]{43}$/.test(token)
+      : /^[a-f\d]{64}$/i.test(token);
+    if (url.protocol === 'yfitops:' && ['playlist', 'collaborator', 'song', 'wrapped'].includes(url.hostname)) {
       const token = url.pathname.slice(1);
-      return /^[a-f\d]{64}$/i.test(token) ? { type: url.hostname, token } : null;
+      return validToken(url.hostname, token) ? { type: url.hostname, token } : null;
     }
     if (url.origin !== new URL(SERVER_URL).origin) return null;
-    const match = url.pathname.match(/^\/share\/(playlist|collaborator)\/([a-f\d]{64})\/?$/i);
-    return match ? { type: match[1].toLowerCase(), token: match[2] } : null;
+    const match = url.pathname.match(/^\/share\/(playlist|collaborator|song|wrapped)\/([A-Za-z0-9_-]+)\/?$/i);
+    if (!match) return null;
+    const type = match[1].toLowerCase();
+    return validToken(type, match[2]) ? { type, token: match[2] } : null;
   } catch {
     return null;
   }
 }
 
 function isNewerVersion(candidate, current) {
-  const parse = value => String(value || '').split('.').map(part => Number.parseInt(part, 10));
+  const parse = value => {
+    const text = String(value || '');
+    return /^\d+\.\d+\.\d+$/.test(text) ? text.split('.').map(Number) : [];
+  };
   const next = parse(candidate);
   const installed = parse(current);
   if (next.length !== 3 || installed.length !== 3 || [...next, ...installed].some(Number.isNaN)) return false;
@@ -53,6 +62,17 @@ function isNewerRelease(release) {
   return release?.version === APP_VERSION
     && Number.isInteger(Number(release.versionCode))
     && Number(release.versionCode) > APP_VERSION_CODE;
+}
+
+function requiresForcedUpdate(candidate, current) {
+  const parse = value => {
+    const text = String(value || '');
+    return /^\d+\.\d+\.\d+$/.test(text) ? text.split('.').map(Number) : null;
+  };
+  const next = parse(candidate);
+  const installed = parse(current);
+  if (!next || !installed) return false;
+  return next[0] > installed[0] || (next[0] === installed[0] && next[1] > installed[1]);
 }
 
 function isValidVersion(value) {
@@ -104,6 +124,9 @@ function AppInner() {
   const [sharedLink, setSharedLink] = useState(null);
   const [appReady, setAppReady] = useState(false);
   const [modal, setModal]       = useState(null);
+  const [availableUpdate, setAvailableUpdate] = useState(null);
+  const [maintenanceStatus, setMaintenanceStatus] = useState(null);
+  const [userRole, setUserRole] = useState('user');
   const [downloadTask, setDownloadTask] = useState(null);
   const pendingUpdateRef = React.useRef(null);
   const downloadTaskRef = React.useRef(null);
@@ -139,6 +162,8 @@ function AppInner() {
               headers: { 'Authorization': `Bearer ${saved}` },
             });
             if (res.ok) {
+              const verifiedUser = await res.json();
+              setUserRole(verifiedUser.role === 'superadmin' ? 'superadmin' : 'user');
               setToken(saved);
               checkVersions(saved);
             } else {
@@ -157,6 +182,26 @@ function AppInner() {
       setAppReady(true);
       SplashScreen.hideAsync().catch(() => {});
     })();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const loadMaintenanceStatus = async () => {
+      try {
+        const response = await fetch(`${SERVER_URL}/web/maintenance/status`, { cache: 'no-store' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const status = await response.json();
+        if (active) setMaintenanceStatus(status);
+      } catch (error) {
+        console.error('No se pudo consultar el estado de mantenimiento:', error);
+      }
+    };
+    void loadMaintenanceStatus();
+    const timer = setInterval(() => { void loadMaintenanceStatus(); }, 30000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
   }, []);
 
   useEffect(() => {
@@ -198,10 +243,16 @@ function AppInner() {
 
       if (isNewerRelease(release)) {
         const releaseId = `${serverVersion}_${release.versionCode ?? ''}`;
+        const forced = requiresForcedUpdate(serverVersion, APP_VERSION);
+        const update = { ...release, version: serverVersion, forced };
+        setAvailableUpdate(update);
         const seenUpdate = await AsyncStorage.getItem(`seen_update_${releaseId}`);
-        if (!seenUpdate) setModal({ ...release, type: 'update', version: serverVersion });
+        if (forced || !seenUpdate) setModal({ ...update, type: 'update' });
       } else if (!alreadySeen && changelog?.version === APP_VERSION && changelog?.notes) {
+        setAvailableUpdate(null);
         setModal({ type: 'whats_new', version: APP_VERSION, notes: changelog.notes });
+      } else {
+        setAvailableUpdate(null);
       }
     } catch {}
   };
@@ -236,6 +287,7 @@ function AppInner() {
       } catch {}
 
       if (!isNewerRelease(release)) {
+        setAvailableUpdate(null);
         setModal({ type: 'up_to_date', version: APP_VERSION });
         return;
       }
@@ -251,13 +303,13 @@ function AppInner() {
       const releaseNotes = typeof release.notes === 'string'
         ? release.notes
         : (changelog?.version === release.version && typeof changelog.notes === 'string' ? changelog.notes : '');
+      const forced = requiresForcedUpdate(release.version, APP_VERSION);
+      const update = { ...release, version: release.version, notes: releaseNotes, canDownload: downloadable, forced };
+      setAvailableUpdate(update);
 
       setModal({
-        ...release,
+        ...update,
         type: 'update',
-        version: release.version,
-        notes: releaseNotes,
-        canDownload: downloadable,
       });
     } catch (error) {
       setModal({ type: 'update_error', error: error.message || t('app.updateCheckError') });
@@ -368,17 +420,28 @@ function AppInner() {
   const cancelUpdate = async () => {
     pendingUpdateRef.current = null;
     downloadCancelledRef.current = true;
+    if (modal?.type === 'update' && !modal.forced) {
+      const releaseId = `${modal.version}_${modal.versionCode ?? ''}`;
+      await AsyncStorage.setItem(`seen_update_${releaseId}`, '1');
+    }
     try {
       await downloadTaskRef.current?.cancelAsync().catch(() => {});
     } finally {
       downloadTaskRef.current = null;
       setDownloadTask(null);
-      setModal(null);
+      setModal(current => current?.forced
+        ? { ...current, status: null, progress: null }
+        : null);
     }
   };
 
   const handleClose = async () => {
     if (!modal) return;
+    if (modal.type === 'update') {
+      if (modal.forced) return;
+      const releaseId = `${modal.version}_${modal.versionCode ?? ''}`;
+      await AsyncStorage.setItem(`seen_update_${releaseId}`, '1');
+    }
     if (modal.type === 'whats_new') {
       await AsyncStorage.setItem(`seen_notes_${APP_VERSION}`, '1');
     }
@@ -396,25 +459,57 @@ function AppInner() {
     );
   }
 
-  const handleLogin = async (newToken) => {
+  const handleLogin = async (newToken, _username, role) => {
     await AsyncStorage.setItem('auth_token', newToken);
+    await AsyncStorage.setItem('auth_role', role === 'superadmin' ? 'superadmin' : 'user');
+    setUserRole(role === 'superadmin' ? 'superadmin' : 'user');
     setToken(newToken);
     checkVersions(newToken);
   };
 
   const handleLogout = async () => {
     await AsyncStorage.removeItem('auth_token');
+    await AsyncStorage.removeItem('auth_role');
+    setUserRole('user');
     setToken(null);
   };
 
   return (
     <SafeAreaProvider>
+      {!maintenanceStatus?.active && maintenanceStatus?.scheduledAt
+        && Date.parse(maintenanceStatus.scheduledAt) > Date.now()
+        ? <SafeAreaView edges={['top']} style={styles.maintenanceAnnouncementSafeArea}>
+          <View style={styles.maintenanceAnnouncement} accessibilityRole="alert">
+            <Text style={styles.maintenanceAnnouncementText}>
+              {t('maintenance.scheduled', new Date(maintenanceStatus.scheduledAt).toLocaleString())}
+            </Text>
+            {maintenanceStatus.reason ? <Text style={styles.maintenanceReason}>{maintenanceStatus.reason}</Text> : null}
+          </View>
+        </SafeAreaView>
+        : null}
       {!isOnline && <OfflineBanner />}
-      {token ? (
+      {maintenanceStatus?.active && token && userRole !== 'superadmin' ? (
+        <>
+          <SafeAreaView style={styles.serviceBlocked} edges={['top', 'bottom']}>
+            <Image
+              source={require('./assets/icon.png')}
+              style={styles.serviceBlockedLogo}
+              resizeMode="contain"
+              accessible
+              accessibilityLabel="YFitops"
+            />
+            <Text style={styles.serviceBlockedTitle}>{t('maintenance.active')}</Text>
+            {maintenanceStatus.reason ? <Text style={styles.serviceBlockedReason}>{maintenanceStatus.reason}</Text> : null}
+          </SafeAreaView>
+          <StatusBar style={statusBarStyle} backgroundColor={colors.bg0} />
+        </>
+      ) : token ? (
         <MusicProvider token={token} onLogout={handleLogout}>
+          <AndroidWidgetBridge online={isOnline} />
           <MainScreen
             onLogout={handleLogout}
             onCheckUpdates={checkForUpdates}
+            availableUpdate={availableUpdate}
             sharedLink={sharedLink}
             onSharedLinkHandled={setSharedLink}
           />
@@ -424,11 +519,17 @@ function AppInner() {
         </MusicProvider>
       ) : (
         <>
+          {maintenanceStatus?.active && <SafeAreaView edges={['top']} style={styles.maintenanceAnnouncementSafeArea}>
+            <View style={styles.maintenanceAnnouncement} accessibilityRole="alert">
+              <Text style={styles.maintenanceAnnouncementText}>{t('maintenance.active')}</Text>
+              {maintenanceStatus.reason ? <Text style={styles.maintenanceReason}>{maintenanceStatus.reason}</Text> : null}
+            </View>
+          </SafeAreaView>}
           <LoginScreen onLogin={handleLogin} serverUrl={SERVER_URL} />
           <StatusBar style={statusBarStyle} backgroundColor={colors.bg0} />
         </>
       )}
-      {modal && <AppModal modal={modal} onAccept={handleAccept} onClose={handleClose} onRetryCheck={checkForUpdates} onCancelDownload={cancelUpdate} downloading={Boolean(downloadTask)} />}
+      {(!maintenanceStatus?.active || userRole === 'superadmin') && modal && <AppModal modal={modal} onAccept={handleAccept} onClose={handleClose} onRetryCheck={checkForUpdates} onCancelDownload={cancelUpdate} downloading={Boolean(downloadTask)} />}
     </SafeAreaProvider>
   );
 }
@@ -441,12 +542,13 @@ function AppModal({ modal, onAccept, onClose, onRetryCheck, onCancelDownload, do
   const isDownloading = modal.status === 'downloading';
   const isInstalling = modal.status === 'installing';
   const needsPermission = modal.status === 'permission';
+  const isForced = modal.type === 'update' && modal.forced === true;
   const { colors } = useTheme();
   const t = useT();
   const styles = makeStyles(colors);
   const handleRequestClose = () => {
     if (isDownloading) onCancelDownload();
-    else if (!isChecking && !isInstalling) onClose();
+    else if (!isForced && !isChecking && !isInstalling) onClose();
   };
   return (
     <Modal visible transparent animationType="fade" onRequestClose={handleRequestClose}>
@@ -473,7 +575,9 @@ function AppModal({ modal, onAccept, onClose, onRetryCheck, onCancelDownload, do
             </View>
           ) : !isWhatsNew ? (
             <Text style={styles.desc}>
-              {modal.error || (needsPermission
+              {modal.error || (isForced && modal.canDownload !== false
+                ? t('app.updateForced')
+                : needsPermission
                 ? t('app.updatePermission')
                 : isDownloading
                   ? t('app.updateDownloading', modal.progress ?? 0)
@@ -517,14 +621,16 @@ function AppModal({ modal, onAccept, onClose, onRetryCheck, onCancelDownload, do
               <Text style={styles.btnPrimaryText}>{t('app.updateRetry')}</Text>
             </TouchableOpacity>
           )}
-          <TouchableOpacity
-            style={styles.btnSecondary}
-            onPress={isDownloading ? onCancelDownload : onClose}
-            activeOpacity={0.7}
-            disabled={isInstalling || isChecking}
-          >
-            <Text style={styles.btnSecondaryText}>{isDownloading ? t('app.updateCancel') : t('app.close')}</Text>
-          </TouchableOpacity>
+          {(isDownloading || !isForced) && (
+            <TouchableOpacity
+              style={styles.btnSecondary}
+              onPress={isDownloading ? onCancelDownload : onClose}
+              activeOpacity={0.7}
+              disabled={isInstalling || isChecking}
+            >
+              <Text style={styles.btnSecondaryText}>{isDownloading ? t('app.updateCancel') : t('app.close')}</Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
     </Modal>
@@ -533,6 +639,14 @@ function AppModal({ modal, onAccept, onClose, onRetryCheck, onCancelDownload, do
 
 const makeStyles = (c) => StyleSheet.create({
   splash: { flex: 1, backgroundColor: c.bg0, justifyContent: 'center', alignItems: 'center' },
+  serviceBlocked: { flex: 1, backgroundColor: c.bg0, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 28, gap: 14 },
+  serviceBlockedLogo: { width: 220, height: 180, marginBottom: 8 },
+  serviceBlockedTitle: { color: c.text, fontSize: 24, fontWeight: '800', textAlign: 'center' },
+  serviceBlockedReason: { color: c.textMuted, fontSize: 15, textAlign: 'center', lineHeight: 22 },
+  maintenanceAnnouncementSafeArea: { backgroundColor: '#222b18', borderBottomWidth: 1, borderBottomColor: '#526b3e' },
+  maintenanceAnnouncement: { paddingHorizontal: 16, paddingVertical: 10 },
+  maintenanceAnnouncementText: { color: '#e7f2dc', fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  maintenanceReason: { color: '#c4d2b8', fontSize: 12, textAlign: 'center', marginTop: 3 },
   offlineBanner: { paddingTop: 48, paddingBottom: 10, paddingHorizontal: 20, backgroundColor: '#ff555518', borderBottomWidth: 1, borderBottomColor: '#ff555540' },
   offlineBannerText: { color: '#ff8080', fontSize: 12.5, fontWeight: '700', textAlign: 'center' },
   overlay: { flex: 1, backgroundColor: c.overlay, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 },

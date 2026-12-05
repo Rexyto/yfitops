@@ -9,6 +9,15 @@ const STARTUP_MIGRATIONS = [
   '2026-11-25-playlist-sharing-links.sql',
   '2026-11-25-song-genres.sql',
   '2026-11-28-user-listening-genres.sql',
+  '2026-11-30-device-sessions-qr.sql',
+  '2026-11-30-user-suspension-maintenance.sql',
+  '2026-11-30-creators.sql',
+  '2026-11-30-song-share-links.sql',
+  '2026-12-01-song-share-owners.sql',
+  '2026-12-01-user-wrapped.sql',
+  '2026-12-02-wrapped-availability.sql',
+  '2026-12-03-wrapped-precompilations.sql',
+  '2026-12-04-wrapped-release-cancellation.sql',
 ].map(id => ({
   id,
   path: fileURLToPath(new URL(`../migrations/${id}`, import.meta.url)),
@@ -21,7 +30,7 @@ function splitSqlStatements(sql) {
 function isAlreadyAppliedColumn(error, statement) {
   const executableSql = statement.replace(/^(?:\s*--.*(?:\r?\n|$)\s*)+/, '');
   return error.code === 'ER_DUP_FIELDNAME'
-    && /^ALTER\s+TABLE\s+(users|playlists|user_profiles|songs|user_song_plays)\s+ADD\s+COLUMN\s+(must_change_password|auth_version|cover_url|bio|is_public|share_stats|genre|song_genre)\b/i.test(executableSql);
+    && /^ALTER\s+TABLE\s+(users|playlists|user_profiles|songs|user_song_plays|wrapped_release_schedule)\s+ADD\s+COLUMN\s+(must_change_password|auth_version|suspended_at|cover_url|bio|is_public|share_stats|genre|song_genre|availability_days|is_cancelled)\b/i.test(executableSql);
 }
 
 export async function runMigrations(connection) {

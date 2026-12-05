@@ -65,7 +65,10 @@ Icon=yfitops
 Categories=AudioVideo;Player;Audio;
 DESKTOP
 
-"$APPIMAGETOOL" --runtime-file "$RUNTIME_PATH" -u "$UPDATE_INFO" "$APPDIR_PATH" "$APPIMAGE_PATH"
+(
+  cd -- "$PROJECT_DIR/release"
+  "$APPIMAGETOOL" --runtime-file "$RUNTIME_PATH" -u "$UPDATE_INFO" "$APPDIR_PATH" "$APPIMAGE_PATH"
+)
 
 if [[ ! -s "$APPIMAGE_PATH" || ! -s "${APPIMAGE_PATH}.zsync" ]]; then
   printf 'Error: expected both %s and its .zsync update file.\n' "$APPIMAGE_NAME" >&2

@@ -1,5 +1,8 @@
 import { getConnection } from './mysql.js';
 
+const wrappedYearStatsCache = new Map();
+const wrappedYearStatsCacheMs = 30_000;
+
 // ── Utilidades de fecha ─────────────────────────────────────
 function todayStr() {
   return new Date().toISOString().slice(0, 10);
@@ -15,6 +18,28 @@ function isNight(date = new Date()) {
   return h >= 0 && h < 6;
 }
 
+async function acceptsWrappedYearStats(connection, year) {
+  const now = Date.now();
+  const cached = wrappedYearStatsCache.get(year);
+  if (cached && now - cached.checkedAt < wrappedYearStatsCacheMs) return now < cached.expiresAt;
+  const [rows] = await connection.execute(
+    `SELECT DATE_FORMAT(release_at_utc, '%Y-%m-%dT%H:%i:%s.000Z') AS releaseAt,
+            availability_days AS availabilityDays
+     FROM wrapped_release_schedule WHERE year = ? LIMIT 1`,
+    [year]
+  );
+  const releaseAt = rows[0]?.releaseAt || null;
+  const releaseTime = releaseAt ? Date.parse(releaseAt) : null;
+  const yearEnd = Date.UTC(year + 1, 0, 1);
+  const availabilityDays = Number(rows[0]?.availabilityDays) || 365;
+  const expiresAt = Math.min(
+    releaseTime === null ? yearEnd : releaseTime + availabilityDays * 86400000,
+    yearEnd,
+  );
+  wrappedYearStatsCache.set(year, { checkedAt: now, expiresAt });
+  return now < expiresAt;
+}
+
 // REGISTRO DE ESCUCHA
 
 // Suma segundos escuchados al total del usuario, al día de hoy,
@@ -24,6 +49,7 @@ export async function addListeningSeconds(userId, seconds) {
   if (!userId || !seconds || seconds <= 0) return;
   const connection = await getConnection();
   const now = new Date();
+  const year = now.getUTCFullYear();
   const nightSecs = isNight(now) ? seconds : 0;
   const weekendSecs = isWeekend(now) ? seconds : 0;
 
@@ -44,6 +70,17 @@ export async function addListeningSeconds(userId, seconds) {
        ON DUPLICATE KEY UPDATE seconds = seconds + VALUES(seconds)`,
       [userId, todayStr(), seconds]
     );
+
+    if (await acceptsWrappedYearStats(connection, year)) {
+      await connection.execute(
+        `INSERT INTO user_yearly_listening_stats
+          (user_id, year, total_listening_seconds)
+         VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           total_listening_seconds = total_listening_seconds + VALUES(total_listening_seconds)`,
+        [userId, year, seconds]
+      );
+    }
   } catch (error) {
     console.error('[USERSTATS] Error registrando segundos de escucha:', error.message);
   }
@@ -53,6 +90,7 @@ export async function addListeningSeconds(userId, seconds) {
 export async function recordSongPlay(userId, song) {
   if (!userId || !song?.id) return;
   const connection = await getConnection();
+  const year = new Date().getUTCFullYear();
   try {
     await connection.execute(
       `INSERT INTO user_listening_stats (user_id, total_listening_seconds, total_songs_played)
@@ -72,6 +110,28 @@ export async function recordSongPlay(userId, song) {
          last_played_at = NOW()`,
       [userId, song.id, song.title || 'Desconocido', song.artist || 'Desconocido', song.genre || '']
     );
+
+    if (await acceptsWrappedYearStats(connection, year)) {
+      await connection.execute(
+        `INSERT INTO user_yearly_listening_stats
+          (user_id, year, total_songs_played)
+         VALUES (?, ?, 1)
+         ON DUPLICATE KEY UPDATE total_songs_played = total_songs_played + 1`,
+        [userId, year]
+      );
+      await connection.execute(
+        `INSERT INTO user_yearly_song_plays
+          (user_id, year, song_id, song_title, song_artist, song_genre, play_count, last_played_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, NOW())
+         ON DUPLICATE KEY UPDATE
+           play_count = play_count + 1,
+           song_title = VALUES(song_title),
+           song_artist = VALUES(song_artist),
+           song_genre = VALUES(song_genre),
+           last_played_at = NOW()`,
+        [userId, year, song.id, song.title || 'Desconocido', song.artist || 'Desconocido', song.genre || '']
+      );
+    }
 
     await connection.execute(
       `INSERT INTO user_play_history (user_id, song_id, song_title, song_artist)

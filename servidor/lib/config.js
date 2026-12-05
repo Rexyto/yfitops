@@ -46,16 +46,18 @@ export const DEFAULT_STATS = {
 export const DEFAULT_DATA = { songs: [], playlists: [] };
 export const DEFAULT_DATAPL = { playlists: [] };
 export const DEFAULT_UPDATES = {
-  version: '1.5.0',
-  versionCode: 15,
+  version: '1.6.7',
+  versionCode: 27,
   packageName: 'com.musicapp',
-  apkUrl: 'https://yfitops.duckdns.org/downloads/yfitopsapp.apk',
-  apkSha256: '8A63AF2643AD141B4D8C0867B02228469B5625AE26551E1911406327BC37F0D0',
-  notes: 'Rediseño Android con Inicio, Buscar y Tu biblioteca\nFavoritos como playlist virtual privada con botón por canción para añadirla a la cola; al terminar, continúa la playlist que ya sonaba\nBuscar Todo muestra canciones exactas antes de artistas y filtros con texto\nPerfil y estadísticas como pantalla principal; Ajustes en una sección separada\nAvatares sincronizados con reemplazo y caché actualizada\nIconos nativos visibles, navegación y reproductor multimedia mejorados\nLa canción empieza antes de preparar la cola\nBúfer nativo de solo tres pistas próximas, repuesto al avanzar y sin cargar playlists enteras\nModo aleatorio sin repetir durante cada vuelta, con nueva mezcla al terminar; modo secuencial vuelve al principio\nControles de reproducción más ágiles y pista anterior disponible al retroceder\nLos enlaces compartidos abren la playlist en Yfitops; si no está instalada, se mantiene la página web',
+  apkUrl: 'https://yfitops.duckdns.org/downloads/yfitopsapp-1.6.7.apk',
+  apkSha256: 'ECC308277A02C80B125755AD3329F237FBCA29AD24D94FE61D6CE46F2658D6C0',
+  notes: 'Wrapped termina con el perfil del usuario y sus estadísticas finales\nAl terminar solo aparecen Compartir y Descargar\nLas estadísticas personales se consultan mediante Wrapped; se mantienen los logros\nLa versión es 1.6.7 (versionCode 27)',
   pc: {
-    version: '1.4.0',
-    exeUrl: 'https://yfitops.duckdns.org/downloads/yfitopspc.exe',
-    exeSha256: 'E75E10116A59ED255B0451B57D9E819AD5585DA91DFFFD3D8A72C1A93F24C851',
-    notes: 'Inicio con reproducciones recientes y playlists reales\nBarra superior con búsqueda global, navegación e inicio de sesión rediseñado\nBiblioteca lateral con favoritos, filtros y búsqueda de playlists\nReproductor inferior y panel de cola; se conserva la funcionalidad y la API\nCompartir playlist ahora muestra un diálogo integrado con enlace y confirmación de copia\nLos enlaces compartidos abren playlists en YFitops PC',
+    version: '1.5.7',
+    buildNumber: 9,
+    legacyVersion: '1.5.2',
+    exeUrl: 'https://yfitops.duckdns.org/downloads/yfitopspc-1.5.7.exe',
+    exeSha256: 'A85419095D96171F120EB63D28078727FE75F4F2A94CAF164729177D8CA03C3D',
+    notes: 'Wrapped termina con el perfil del usuario y sus estadísticas finales\nAl terminar solo aparecen Compartir y Descargar\nLas estadísticas personales se consultan mediante Wrapped; se mantienen los logros\nLa versión es 1.5.7 (build 9)',
   },
 };

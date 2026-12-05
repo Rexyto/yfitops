@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { isDatabaseConnectionError } from './mysql.js';
 
 const ERROR_CODES = {
   400: 'BAD_REQUEST',
@@ -15,6 +16,9 @@ function safeLogValue(value, maximumLength = 160) {
 }
 
 function errorMessage(payload, status) {
+  if (status === 503 && payload?.code === 'DATABASE_UNAVAILABLE') {
+    return 'La base de datos no responde; vuelve a intentarlo en unos instantes.';
+  }
   if (status >= 500) return 'Error interno del servidor.';
   if (typeof payload === 'string') return payload;
   if (typeof payload?.error === 'string') return payload.error;
@@ -25,12 +29,19 @@ function errorMessage(payload, status) {
 
 export function formatErrorResponse(payload, status, requestId) {
   const message = errorMessage(payload, status);
-  return {
+  const response = {
     error: message,
-    code: status >= 500 ? 'INTERNAL_ERROR' : ERROR_CODES[status] || 'REQUEST_FAILED',
+    code: typeof payload?.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(payload.code)
+      ? payload.code
+      : status >= 500 ? 'INTERNAL_ERROR' : ERROR_CODES[status] || 'REQUEST_FAILED',
     message,
     requestId,
   };
+  if (typeof payload?.contact === 'string') response.contact = payload.contact;
+  if (payload?.maintenance && typeof payload.maintenance === 'object') {
+    response.maintenance = payload.maintenance;
+  }
+  return response;
 }
 
 export function installRequestTracing(app) {
@@ -87,6 +98,13 @@ export function installRequestTracing(app) {
 export function requestErrorHandler(error, req, res, next) {
   if (res.headersSent) return next(error);
   const errorType = safeLogValue(error?.code || error?.name || 'Error');
+  if (isDatabaseConnectionError(error)) {
+    console.error(`[REQUEST-ERROR] id=${req.requestId} method=${req.method} path=${req.path} status=503 error=${errorType}`);
+    return res.status(503).json({
+      error: 'La base de datos no responde; vuelve a intentarlo en unos instantes.',
+      code: 'DATABASE_UNAVAILABLE',
+    });
+  }
   const uploadLimit = typeof error?.code === 'string' && error.code.startsWith('LIMIT_');
   const status = error?.code === 'LIMIT_FILE_SIZE'
     ? 413

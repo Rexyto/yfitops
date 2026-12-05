@@ -22,6 +22,19 @@ const fmtTotal = (secs) => {
 };
 
 const SECTION_IDS = ['appearance', 'system', 'downloads', 'storage', 'credits', 'version'];
+const PLAYBACK_SHORTCUT_ACTIONS = [
+  ['playPause', 'settings.shortcuts.playPause'],
+  ['next', 'settings.shortcuts.next'],
+  ['previous', 'settings.shortcuts.previous'],
+  ['volumeUp', 'settings.shortcuts.volumeUp'],
+  ['volumeDown', 'settings.shortcuts.volumeDown'],
+];
+
+function displayAccelerator(shortcut) {
+  return shortcut
+    ? shortcut.replace('CommandOrControl', 'Ctrl/Cmd').replaceAll('+', ' + ')
+    : '—';
+}
 
 // ── Sección genérica reutilizable ───────────────────────────
 const Section = React.forwardRef(function Section({ title, subtitle, children }, ref) {
@@ -49,25 +62,29 @@ function DownloadableRow({ playlist, type, allSongs, isOnline, token }) {
   const progress = downloadProgress[playlist.id];
   const count = type === 'folder' ? (playlist.songCount ?? 0) : (playlist.songs?.length ?? 0);
   const [loadingSongs, setLoadingSongs] = useState(false);
-  const [loadError, setLoadError] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const color = playlist.coverColor || '#1ed760';
   const cover = playlist.coverUrl ? `${SERVER_URL}${playlist.coverUrl}` : null;
 
   const handleDownload = async () => {
     setLoadingSongs(true);
-    setLoadError(false);
+    setLoadError('');
     try {
       const songs = type === 'folder'
         ? await pcFetchAllFolderPlaylistSongs(token, playlist.id)
         : allSongs.filter(song => playlist.songs?.includes(song.id));
-      const resolved = songs.map(song => ({ ...song, _fullUrl: `${SERVER_URL}${song.url}` }));
+      const resolved = songs.map(song => {
+        const url = `${SERVER_URL}${song.url}`;
+        const markedUrl = url.includes('?') ? `${url}&yfitops_client=pc` : `${url}?yfitops_client=pc`;
+        return { ...song, _fullUrl: markedUrl };
+      });
       if (resolved.length === 0) return;
-      downloadPlaylist(
+      await downloadPlaylist(
         { id: playlist.id, name: playlist.name, type, coverColor: playlist.coverColor, coverUrl: playlist.coverUrl, totalDuration: playlist.totalDuration },
         resolved,
       );
-    } catch {
-      setLoadError(true);
+    } catch (error) {
+      setLoadError(error.message || t('playlists.loadError'));
     } finally {
       setLoadingSongs(false);
     }
@@ -105,14 +122,14 @@ function DownloadableRow({ playlist, type, allSongs, isOnline, token }) {
           >
             {loadingSongs ? t('playlists.loading') : t('settings.downloads.download')}
           </button>
-          {loadError && <span role="alert" style={styles.rowSub}>{t('playlists.loadError')}</span>}
+          {loadError && <span role="alert" style={styles.rowSub}>{loadError}</span>}
         </>
       )}
     </div>
   );
 }
 
-export default function SettingsView({ appVersion }) {
+export default function SettingsView({ appVersion, appBuild, updateRelease, updateForced, onShowUpdate, wrappedAvailable = false, onOpenWrapped }) {
   const { playlists, folderPlaylists, songs, token, profile } = useMusicStore(
     state => ({ playlists: state.playlists, folderPlaylists: state.folderPlaylists, songs: state.songs, token: state.token, profile: state.profile }),
     shallow
@@ -120,7 +137,9 @@ export default function SettingsView({ appVersion }) {
   const {
     theme, setTheme, language, setLanguage,
     isOnline, cacheBytes, cacheSizeLabel, clearCache, offlinePlaylists,
-    launchOnStartup, setLaunchOnStartup,
+    launchOnStartup, setLaunchOnStartup, playbackShortcuts,
+    playbackShortcutError, setPlaybackShortcuts, downloadRules, setDownloadRules,
+    isWifi, offlineDownloadNotice,
   } = useSettingsStore();
   const t = useT();
 
@@ -131,9 +150,51 @@ export default function SettingsView({ appVersion }) {
   const [spotifyImportResult, setSpotifyImportResult] = useState(null);
   const [spotifyBusy, setSpotifyBusy] = useState(false);
   const [spotifyError, setSpotifyError] = useState('');
-  const [profilePrivacy, setProfilePrivacy] = useState({ bio: '', isPublic: false, shareStats: false });
+  const [profilePrivacy, setProfilePrivacy] = useState({ bio: '', isPublic: false });
   const [privacyError, setPrivacyError] = useState('');
   const [privacyBusy, setPrivacyBusy] = useState(false);
+  const [recordingShortcut, setRecordingShortcut] = useState(null);
+  const [shortcutCaptureError, setShortcutCaptureError] = useState('');
+
+  useEffect(() => {
+    if (!recordingShortcut) return undefined;
+    const handleShortcutKey = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === 'Escape') {
+        setRecordingShortcut(null);
+        setShortcutCaptureError('');
+        return;
+      }
+
+      const keyNames = {
+        ' ': 'Space',
+        ArrowLeft: 'Left',
+        ArrowRight: 'Right',
+        ArrowUp: 'Up',
+        ArrowDown: 'Down',
+      };
+      const key = keyNames[event.key] || (/^[a-z0-9]$/i.test(event.key) ? event.key.toUpperCase() : null);
+      if (!key) return;
+
+      const modifiers = [];
+      if (event.ctrlKey || event.metaKey) modifiers.push('CommandOrControl');
+      if (event.altKey) modifiers.push('Alt');
+      if (event.shiftKey) modifiers.push('Shift');
+      if (!modifiers.some(modifier => modifier !== 'Shift')) {
+        setShortcutCaptureError('settings.shortcuts.modifierRequired');
+        return;
+      }
+
+      const next = { ...playbackShortcuts, [recordingShortcut]: [...modifiers, key].join('+') };
+      setPlaybackShortcuts(next).catch(() => {});
+      setRecordingShortcut(null);
+      setShortcutCaptureError('');
+    };
+
+    window.addEventListener('keydown', handleShortcutKey, true);
+    return () => window.removeEventListener('keydown', handleShortcutKey, true);
+  }, [recordingShortcut, playbackShortcuts, setPlaybackShortcuts]);
 
   const spotifyRequest = async (endpoint, options = {}) => {
     const response = await fetch(`${SERVER_URL}/pc/spotify/${endpoint}`, {
@@ -159,7 +220,6 @@ export default function SettingsView({ appVersion }) {
         if (!cancelled) setProfilePrivacy({
           bio: data.bio || '',
           isPublic: Boolean(data.isPublic),
-          shareStats: Boolean(data.shareStats),
         });
       })
       .catch(error => { if (!cancelled) setPrivacyError(error.message); });
@@ -281,9 +341,11 @@ export default function SettingsView({ appVersion }) {
 
   const INDEX = [
     { id: 'appearance', icon: '🎨', label: t('settings.index.appearance') },
+    ...(wrappedAvailable ? [{ id: 'wrapped', icon: '🎞️', label: t('wrapped.title') }] : []),
     { id: 'spotify', icon: 'spotify', label: 'Vincular Spotify' },
     { id: 'privacy', icon: '🔒', label: t('settings.index.privacy') },
     { id: 'system', icon: '🖥️', label: t('settings.index.system') },
+    { id: 'shortcuts', icon: '⌨️', label: t('settings.shortcuts.title') },
     { id: 'downloads', icon: '⬇️', label: t('settings.index.downloads') },
     { id: 'storage', icon: '💾', label: t('settings.index.storage') },
     { id: 'credits', icon: '✨', label: t('settings.index.credits') },
@@ -305,7 +367,7 @@ export default function SettingsView({ appVersion }) {
         {/* Índice de navegación */}
         <nav style={styles.indexNav}>
           {INDEX.map(item => (
-            <button key={item.id} style={styles.indexItem} onClick={() => scrollTo(item.id)}>
+            <button key={item.id} style={styles.indexItem} onClick={() => item.id === 'wrapped' ? onOpenWrapped?.() : scrollTo(item.id)}>
               <span style={styles.indexIcon}>{item.id === 'spotify' ? <SpotifyLogo /> : item.icon}</span>
               <span>{item.label}</span>
             </button>
@@ -393,19 +455,9 @@ export default function SettingsView({ appVersion }) {
                 onChange={event => setProfilePrivacy(current => ({
                   ...current,
                   isPublic: event.target.checked,
-                  shareStats: event.target.checked ? current.shareStats : false,
                 }))}
               />
               {profilePrivacy.isPublic ? t('settings.privacy.public') : t('settings.privacy.private')}
-            </label>
-            <label style={{ ...styles.privacyToggle, opacity: profilePrivacy.isPublic ? 1 : 0.5 }}>
-              <input
-                type="checkbox"
-                checked={profilePrivacy.shareStats}
-                disabled={!profilePrivacy.isPublic}
-                onChange={event => setProfilePrivacy(current => ({ ...current, shareStats: event.target.checked }))}
-              />
-              {t('settings.privacy.shareStats')}
             </label>
             {privacyError && <p role="alert" style={styles.toggleHint}>{privacyError}</p>}
             <div style={styles.rowActions}>
@@ -489,12 +541,90 @@ export default function SettingsView({ appVersion }) {
             </div>
           </Section>
 
+          <Section
+            ref={el => (sectionRefs.current.shortcuts = el)}
+            title={t('settings.shortcuts.title')}
+            subtitle={t('settings.shortcuts.subtitle')}
+          >
+            {PLAYBACK_SHORTCUT_ACTIONS.map(([action, label]) => (
+              <div key={action} style={styles.toggleRow}>
+                <div>
+                  <span style={styles.toggleLabel}>{t(label)}</span>
+                  <p style={styles.toggleHint}>{displayAccelerator(playbackShortcuts?.[action])}</p>
+                </div>
+                <div style={styles.rowActions}>
+                  <button
+                    type="button"
+                    style={styles.downloadBtn}
+                    onClick={() => {
+                      setShortcutCaptureError('');
+                      setRecordingShortcut(action);
+                    }}
+                  >
+                    {recordingShortcut === action ? t('settings.shortcuts.pressKeys') : t('settings.shortcuts.change')}
+                  </button>
+                  <button
+                    type="button"
+                    style={styles.dangerBtn}
+                    disabled={!playbackShortcuts?.[action]}
+                    onClick={() => setPlaybackShortcuts({ ...playbackShortcuts, [action]: null }).catch(() => {})}
+                  >
+                    {t('settings.shortcuts.disable')}
+                  </button>
+                </div>
+              </div>
+            ))}
+            {(playbackShortcutError || shortcutCaptureError) && (
+              <p role="alert" style={styles.shortcutError}>
+                {shortcutCaptureError ? t(shortcutCaptureError) : playbackShortcutError}
+              </p>
+            )}
+          </Section>
+
           {/* Descargas offline */}
           <Section
             ref={el => (sectionRefs.current.downloads = el)}
             title={t('settings.downloads.title')}
             subtitle={t('settings.downloads.subtitle')}
           >
+            <label style={styles.privacyToggle}>
+              <input
+                type="checkbox"
+                checked={downloadRules.wifiOnly}
+                onChange={event => setDownloadRules({ ...downloadRules, wifiOnly: event.target.checked })}
+              />
+              {t('settings.downloads.wifiOnly')}
+            </label>
+            {downloadRules.wifiOnly && (
+              <p style={styles.toggleHint}>
+                {isWifi ? t('settings.downloads.wifiDetected') : t('settings.downloads.wifiRequired')}
+              </p>
+            )}
+            <div style={styles.toggleRow}>
+              <div>
+                <span style={styles.toggleLabel}>{t('settings.downloads.maxSongs')}</span>
+                <p style={styles.toggleHint}>{t('settings.downloads.maxSongsHint')}</p>
+              </div>
+              <select
+                style={styles.select}
+                value={downloadRules.maxSongsPerPlaylist}
+                onChange={event => setDownloadRules({ ...downloadRules, maxSongsPerPlaylist: Number(event.target.value) })}
+              >
+                <option value={0}>{t('settings.downloads.unlimited')}</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+                <option value={250}>250</option>
+              </select>
+            </div>
+            <label style={styles.privacyToggle}>
+              <input
+                type="checkbox"
+                checked={downloadRules.autoSaveNewTracks}
+                onChange={event => setDownloadRules({ ...downloadRules, autoSaveNewTracks: event.target.checked })}
+              />
+              {t('settings.downloads.autoSave')}
+            </label>
+            {offlineDownloadNotice && <p role="status" style={styles.toggleHint}>{offlineDownloadNotice}</p>}
             {folderPlaylists.length === 0 && playlists.length === 0 && (
               <p style={styles.emptyHint}>{t('settings.downloads.none')}</p>
             )}
@@ -551,7 +681,18 @@ export default function SettingsView({ appVersion }) {
 
           {/* Versión */}
           <Section ref={el => (sectionRefs.current.version = el)} title={t('settings.version.title')}>
-            <span style={styles.versionTag}>YFitops v{appVersion || '...'}</span>
+            <span style={styles.versionTag}>YFitops v{appVersion || '...'} (build {appBuild || 1})</span>
+            {updateRelease && (
+              <div role="status" style={styles.updateNotice}>
+                <span>{t(
+                  updateForced ? 'settings.version.updateRequired' : 'settings.version.updateAvailable',
+                  `${updateRelease.version}${updateRelease.buildNumber ? ` (build ${updateRelease.buildNumber})` : ''}`,
+                )}</span>
+                <button type="button" style={styles.downloadBtn} onClick={onShowUpdate}>
+                  {t('settings.version.openUpdate')}
+                </button>
+              </div>
+            )}
           </Section>
         </div>
       </div>
@@ -594,6 +735,7 @@ const styles = {
   toggleRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 },
   toggleLabel: { color: 'var(--text)', fontSize: 14, fontWeight: 700 },
   toggleHint: { color: 'var(--text-dim)', fontSize: 12, margin: '2px 0 0' },
+  shortcutError: { color: '#ff8080', fontSize: 12, margin: '0' },
   privacyBio: { width: '100%', resize: 'vertical', boxSizing: 'border-box', minHeight: 100, padding: 12, color: 'var(--text)', background: 'var(--bg3)', border: '1px solid var(--border-strong)', borderRadius: 10, font: 'inherit' },
   privacyToggle: { display: 'flex', alignItems: 'center', gap: 10, color: 'var(--text)', fontSize: 14 },
   switch: {
@@ -677,5 +819,10 @@ const styles = {
   versionTag: {
     display: 'inline-block', background: 'var(--bg3)', border: '1px solid var(--border-strong)',
     borderRadius: 8, padding: '8px 14px', color: 'var(--text-muted)', fontSize: 13, fontWeight: 600,
+  },
+  updateNotice: {
+    display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12,
+    padding: 12, background: '#1ed76012', border: '1px solid #1ed76044', borderRadius: 10,
+    color: 'var(--text-secondary)', fontSize: 13, fontWeight: 600,
   },
 };

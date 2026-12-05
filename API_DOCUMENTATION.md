@@ -14,6 +14,7 @@
 - [Vinculación e importación de Spotify](#vinculación-e-importación-de-spotify)
 - [API PC `/pc/`](#api-pc-pc)
 - [API Web `/web/`](#api-web-web)
+- [QR, sesiones, mantenimiento y YFitops Creators](#qr-sesiones-mantenimiento-y-yfitops-creators)
 - [API Bot `/bot/`](#api-bot-bot)
 - [Rate limiting y protección anti-spam](#rate-limiting-y-protección-anti-spam)
 - [Rutas no disponibles](#rutas-no-disponibles)
@@ -88,7 +89,7 @@ Los valores `url` y `coverUrl` de canción/playlist son rutas relativas al orige
 | `GET /canciones/:archivo` | Audio de biblioteca y portadas derivadas de metadatos/subidas |
 | `GET /playlist/:carpeta/:archivo` | Multimedia heredada que siga en la carpeta; el audio migrado se sirve desde la biblioteca global |
 | `GET /portadas/:archivo` | Carátulas personalizadas; puede incluir subdirectorios como `admin-playlists/` |
-| `GET /downloads/:archivo` | Descargas estáticas publicadas por el servidor |
+| `GET /downloads/:archivo` | Descargas estáticas de archivos publicados en `versions/`; no permite listar el directorio |
 
 Para diagnosticar audio en una red residencial, prueba la URL de audio real por separado de la imagen. Un rango válido debe responder `206 Partial Content` y `Content-Range`; comprueba también `200`, `416`, `Content-Type` y si el proxy/router cambia el comportamiento entre Wi-Fi y datos móviles. En Windows:
 
@@ -241,10 +242,10 @@ Inicia sesión y devuelve un JWT.
 
 **Respuesta normal**
 ```json
-{ "token": "...", "username": "user", "id": "uuid" }
+{ "token": "...", "username": "user", "id": "uuid", "role": "user" }
 ```
 
-Si hay un cambio obligatorio pendiente, responde `{ "mustChangePassword": true, "username": "user" }` sin token. El token normal expira en 30 días e incluye la versión de credenciales para permitir revocar sesiones. `400` si faltan username/password; `401` si las credenciales no coinciden; `429` si se excede el rate limit. No hay refresh token ni endpoint público para registrar usuario.
+`role` es `superadmin` o `user`; el servidor lo determina al autenticar. Durante el mantenimiento, las cuentas normales reciben `503 SERVICE_MAINTENANCE`; el superadministrador puede iniciar sesión y seguir usando los endpoints protegidos. Si hay un cambio obligatorio pendiente, responde `{ "mustChangePassword": true, "username": "user" }` sin token. El token normal expira en 30 días e incluye el rol y la versión de credenciales para permitir revocar sesiones. `400` si faltan username/password; `401` si las credenciales no coinciden; `429` si se excede el rate limit. No hay refresh token ni endpoint público para registrar usuario.
 
 #### `POST /api/password/change`
 
@@ -260,7 +261,7 @@ No requiere sesión: valida el nombre de usuario y la contraseña temporal actua
 }
 ```
 
-La nueva contraseña debe tener entre 12 y 128 caracteres, no contener espacios y cubrir al menos 3 de estas clases: minúsculas, mayúsculas, números y símbolos. Debe coincidir con `confirmPassword` y ser distinta de la temporal. Responde `400` si faltan campos o la nueva contraseña no cumple; `401` si la cuenta o la clave temporal no son válidas; `409` si la cuenta no tiene un cambio obligatorio pendiente.
+La nueva contraseña debe tener entre 8 y 20 caracteres, no contener espacios y cubrir al menos 3 de estas clases: minúsculas, mayúsculas, números y símbolos. Debe coincidir con `confirmPassword` y ser distinta de la temporal. Responde `400` si faltan campos o la nueva contraseña no cumple; `401` si la cuenta o la clave temporal no son válidas; `409` si la cuenta no tiene un cambio obligatorio pendiente.
 
 ---
 
@@ -270,7 +271,7 @@ Valida el token actual.
 
 **Respuesta**
 ```json
-{ "valid": true, "username": "user", "id": "uuid" }
+{ "valid": true, "username": "user", "id": "uuid", "role": "user" }
 ```
 
 `401` si falta `Authorization` o el token está mal formado, vencido o firmado con otro secreto.
@@ -283,25 +284,25 @@ Valida el token actual.
 
 ```json
 {
-  "version": "1.5.0",
-  "versionCode": 15,
+  "version": "1.6.7",
+  "versionCode": 27,
   "packageName": "com.musicapp",
   "apkUrl": "https://...",
   "apkSha256": "...",
   "notes": "...",
-  "pc": { "version": "1.4.0", "exeUrl": "https://...", "exeSha256": "...", "notes": "..." }
+  "pc": { "version": "1.5.7", "buildNumber": 9, "exeUrl": "https://...", "exeSha256": "...", "notes": "..." }
 }
 ```
 
-Devuelve el documento unificado `data/updates.json`, solo para Android y PC. Android usa `version`, `versionCode`, `packageName`, `apkUrl`, `apkSha256` y `notes`. Para instalar una actualización, `versionCode` debe superar el instalado, el ID debe seguir siendo `com.musicapp` y el APK debe firmarse con la clave ya usada por la instalación. TV no usa esta API.
+Devuelve el documento unificado `data/updates.json`, solo para Android y PC. Android usa `version`, `versionCode`, `packageName`, `apkUrl`, `apkSha256` y `notes`. Para instalar una actualización, `versionCode` debe superar el instalado, el ID debe seguir siendo `com.musicapp` y el APK debe firmarse con la clave ya usada por la instalación. PC puede usar `buildNumber` para ofrecer revisiones del ejecutable sin cambiar la versión semántica. TV no usa esta API.
 
 #### `GET /api/changelog`
 
 ```json
 {
-  "version": "1.5.0",
+  "version": "1.6.7",
   "notes": "...",
-  "pc": { "version": "1.4.0", "notes": "..." }
+  "pc": { "version": "1.5.7", "notes": "..." }
 }
 ```
 
@@ -799,31 +800,11 @@ El reclamo no válido responde `400`; si ocurre un error al procesarlo, responde
 
 ---
 
-### Estadísticas personales
+### Estadísticas personales (retiradas)
 
 #### `GET /api/stats/me`
 
-Devuelve las estadísticas de escucha del usuario autenticado.
-
-**Respuesta**
-```json
-{
-  "totalListeningSeconds": 45230,
-  "totalHours": 12.6,
-  "totalSongsPlayed": 312,
-  "currentStreak": 5,
-  "dailyListening": [
-    { "date": "2026-06-10", "seconds": 1800 },
-    { "date": "2026-06-11", "seconds": 2400 }
-  ],
-  "mostPlayedSong": { "id": "...", "title": "...", "artist": "...", "playCount": 42 },
-  "mostPlayedPlaylist": { "id": "...", "type": "manual", "name": "...", "playCount": 12 },
-  "mostPlayedArtist": { "name": "...", "playCount": 80 },
-  "mostPlayedGenre": { "name": "...", "playCount": 120 }
-}
-```
-
-`dailyListening` consulta desde la fecha de hace 30 días hasta hoy, por lo que puede incluir hasta 31 fechas contando ambos extremos. `mostPlayedSong`, `mostPlayedPlaylist`, `mostPlayedArtist` y `mostPlayedGenre` son `null` si no hay reproducciones válidas. Las playlists destacadas son colecciones virtuales; reproducciones históricas de carpetas importadas se atribuyen a su playlist virtual sin eliminar el registro original. `currentStreak` son los días consecutivos con algo de escucha (no se rompe sólo porque hoy aún no hayas abierto la app).
+La ruta se conserva por compatibilidad y responde `403`; las estadísticas personales se muestran mediante YFitops Wrapped cuando está publicado. Los logros siguen disponibles por las rutas de achievements.
 
 ---
 
@@ -866,9 +847,65 @@ No requiere autenticación. Métricas generales del servidor, equivalente al `GE
 
 ---
 
+### YFitops Wrapped
+
+Las rutas de usuario existen bajo los prefijos `/api`, `/pc` y `/web`; requieren la autenticación correspondiente a cada plataforma. Android y PC anuncian Wrapped una vez por cuenta y año cuando está disponible; después se puede volver a abrir desde Ajustes. El vídeo se reproduce a pantalla completa, sin la navegación ni el reproductor de fondo de la app; la música de la app se pausa mientras suena el audio del vídeo. Al finalizar solo se ofrecen las acciones de compartir y descargar.
+
+#### `GET /{api|pc|web}/wrapped/release?year=2026`
+
+Consulta el estado de publicación y caducidad del año solicitado (si se omite, usa el año UTC actual). La respuesta incluye `year`, `releaseAt`, `availabilityDays`, `expiresAt`, `cancelled`, `released`, `expired` y `available`. `releaseAt` puede ser `null` si no hay una fecha configurada. Si `cancelled` es `true`, Wrapped no está disponible.
+
+#### `GET /{api|pc|web}/wrapped/:year`
+
+Devuelve el resumen individual autenticado:
+
+```json
+{
+  "year": 2026,
+  "username": "usuario",
+  "estimated": false,
+  "totalListeningSeconds": 123456,
+  "totalMinutes": 2058,
+  "daysRounded": 1,
+  "totalSongsPlayed": 320,
+  "songRanking": [
+    { "id": "song-id", "title": "Canción", "artist": "Artista", "genre": "Pop", "coverUrl": "/portadas/caratula.webp", "playCount": 24 }
+  ],
+  "genres": [{ "name": "Pop", "playCount": 24 }],
+  "mostPlayedSong": { "id": "song-id", "title": "Canción", "artist": "Artista", "genre": "Pop", "coverUrl": "/portadas/caratula.webp", "playCount": 24 }
+}
+```
+
+`songRanking` está ordenado de más a menos reproducciones. `estimated` indica que se usó una estimación inicial del historial existente. `404` si todavía no hay estadísticas para esa cuenta; `423` si aún no se ha publicado o el periodo ya caducó.
+
+#### `POST /{api|pc|web}/wrapped/:year/share`
+
+Publica el resumen congelado y crea (o reutiliza) su enlace compartible. Devuelve el resumen más `shareUrl` y `posterUrl`. No acepta un cuerpo.
+
+#### `GET /{api|pc|web}/wrapped/:year/video`
+
+Genera y descarga el vídeo MP4 individual (`Content-Disposition: attachment`). El servidor guarda una copia privada en `servidor/portadas/wrapped-cache/` y la conserva hasta `expiresAt`; la carpeta está excluida de la ruta estática de portadas. Si hay una precompilación vigente, devuelve exactamente ese MP4 y su snapshot, sin renderizarlo de nuevo. Si no hay precompilado, el primer acceso lo genera bajo demanda; las solicitudes iguales reutilizan el archivo o comparten el render en curso. Todas las generaciones de Wrapped (precompilaciones, demos y solicitudes bajo demanda) se procesan de una en una. Android y PC muestran el progreso real de recopilación, render, finalización y descarga. Android conserva además una copia en su caché privada; PC mantiene el vídeo en memoria mientras el visor está abierto. `404` si no hay actividad en ese año y `423` si Wrapped no está disponible.
+
+#### `GET /{api|pc|web}/wrapped/:year/video/status`
+
+Consulta el progreso de la generación para la cuenta autenticada. Devuelve `phase` (`idle`, `queued`, `collecting`, `rendering`, `finalizing`, `ready` o `failed`) y `progress` de `0` a `100`. No almacena ni devuelve datos de canciones.
+
+#### Rutas públicas
+
+- `GET /api/wrapped/shared/:token` devuelve el resumen guardado.
+- `GET /api/wrapped/shared/:token/poster.svg` descarga una tarjeta SVG.
+- `GET /api/wrapped/shared/:token/preview.png` devuelve la tarjeta final del vídeo como PNG público para la vista previa de enlaces; la respuesta se puede cachear durante 5 minutos y la URL lleva una versión del snapshot.
+- `GET /api/wrapped/shared/:token/video` reproduce o descarga el MP4 y reutiliza la misma caché hasta que caduque Wrapped.
+- `GET /api/wrapped/shared/:token/video/status` consulta el progreso de la generación pública.
+- `/share/wrapped/:token` muestra la página web compartible e incluye metadatos Open Graph/Twitter para que los servicios de mensajería puedan generar la miniatura antes de ejecutar JavaScript.
+
+Los enlaces dejan de funcionar al caducar la disponibilidad. Las rutas responden `404` si el token no existe, tiene formato inválido o Wrapped ya no está disponible.
+
+---
+
 ## API PC `/pc/`
 
-Todos los endpoints salvo `POST /pc/login` y `POST /pc/password/change` requieren autenticación. Las rutas privadas aceptan `Authorization: Bearer <token>` o la cookie `pc_token`. El login devuelve un JWT válido durante 30 días, pero no establece esa cookie.
+Todos los endpoints salvo `POST /pc/login` y `POST /pc/password/change` requieren autenticación. Las rutas privadas aceptan `Authorization: Bearer <token>` o la cookie `pc_token`. El login devuelve un JWT válido durante 30 días, pero no establece esa cookie. Durante el mantenimiento, el superadministrador conserva el acceso; las cuentas normales reciben `503 SERVICE_MAINTENANCE`.
 
 ---
 
@@ -883,19 +920,19 @@ Todos los endpoints salvo `POST /pc/login` y `POST /pc/password/change` requiere
 
 **Respuesta**
 ```json
-{ "token": "...", "username": "user", "id": "uuid" }
+{ "token": "...", "username": "user", "id": "uuid", "role": "user" }
 ```
 
-Si el usuario debe cambiar su contraseña, devuelve `{ "mustChangePassword": true, "username": "user" }` sin token. El token normal dura 30 días, solo autentica rutas `/pc/*` e incluye la versión de credenciales para revocar sesiones. `400` si faltan campos, `401` si las credenciales no coinciden y `500` ante error de servidor.
+`role` es `superadmin` o `user`; el servidor determina el valor y lo incluye en el JWT. Si el usuario debe cambiar su contraseña, devuelve `{ "mustChangePassword": true, "username": "user" }` sin token. El token normal dura 30 días, solo autentica rutas `/pc/*` e incluye el rol y la versión de credenciales para revocar sesiones. `400` si faltan campos, `401` si las credenciales no coinciden y `500` ante error de servidor.
 
 #### `POST /pc/password/change`
 
-No requiere sesión. Recibe `username`, `currentPassword`, `newPassword` y `confirmPassword`; valida la clave temporal y devuelve `{ "token": "...", "username": "...", "id": "..." }` al completar el cambio. La contraseña nueva debe cumplir la política descrita en [`POST /api/password/change`](#post-apipasswordchange). Responde `400`, `401` o `409` ante datos/política inválidos, clave temporal incorrecta o cuenta sin cambio pendiente.
+No requiere sesión. Recibe `username`, `currentPassword`, `newPassword` y `confirmPassword`; valida la clave temporal y devuelve `{ "token": "...", "username": "...", "id": "...", "role": "user" }` al completar el cambio. La contraseña nueva debe cumplir la política descrita en [`POST /api/password/change`](#post-apipasswordchange). Responde `400`, `401` o `409` ante datos/política inválidos, clave temporal incorrecta o cuenta sin cambio pendiente.
 
 #### `GET /pc/verify`
 
 ```json
-{ "valid": true, "username": "user", "id": "uuid" }
+{ "valid": true, "username": "user", "id": "uuid", "role": "user" }
 ```
 
 `401` si falta el token o no es válido.
@@ -908,19 +945,20 @@ No requiere sesión. Recibe `username`, `currentPassword`, `newPassword` y `conf
 
 ```json
 {
-  "version": "1.4.0",
+  "version": "1.5.7",
+  "buildNumber": 9,
   "exeUrl": "https://servidor.example/app.exe",
   "exeSha256": "...",
   "notes": "..."
 }
 ```
 
-Devuelve el subobjeto `pc` de `data/updates.json`; si no existe, usa `{ "version": "1.0.0", "exeUrl": "" }`. Requiere JWT PC. Samsung TV no llama a esta ruta para comprobar actualizaciones.
+Devuelve el subobjeto `pc` de `data/updates.json`; si no existe, usa `{ "version": "1.0.0", "exeUrl": "" }`. `buildNumber` es opcional en la consulta: los clientes actuales lo envían para detectar una nueva compilación de la misma versión; una solicitud antigua sin ese parámetro puede recibir `legacyVersion` para detectar la actualización. Requiere JWT PC. Samsung TV no llama a esta ruta para comprobar actualizaciones.
 
 #### `GET /pc/changelog`
 
 ```json
-{ "version": "1.4.0", "notes": "..." }
+{ "version": "1.5.7", "notes": "..." }
 ```
 
 Devuelve las notas PC de `updates.json`. Si no existen, responde `{ "version": "1.0.0", "notes": "" }`. Requiere JWT PC. Samsung TV no llama a esta ruta.
@@ -1082,7 +1120,7 @@ Registra únicamente la duración hasta que comienza la reproducción.
 
 `warning` solo aparece cuando este usuario se está acercando al límite de peticiones (ver [Rate limiting y protección anti-spam](#rate-limiting-y-protección-anti-spam)).
 
-`deviceId`, `positionMs`, `durationMs` y `song` son opcionales para clientes antiguos. Los clientes actuales usan estos campos para compartir el estado de reproducción con Android. `GET /pc/playback?deviceId=<id>` y `POST /pc/playback/control` tienen el mismo contrato que las rutas `/api/playback` y `/api/playback/control`; requieren JWT PC. El estado es temporal en memoria y caduca tras 120 segundos sin heartbeat, sin modificar el esquema SQL.
+`deviceId`, `positionMs`, `durationMs` y `song` son opcionales para clientes antiguos. Los clientes actuales usan estos campos para compartir el estado de reproducción con Android. `GET /pc/playback?deviceId=<id>` y `POST /pc/playback/control` tienen el mismo contrato que las rutas `/api/playback` y `/api/playback/control`; requieren JWT PC. El estado es temporal en memoria y caduca tras 120 segundos sin heartbeat, sin modificar el esquema SQL. Las rutas protegidas responden `401` si el token es inválido o su sesión fue revocada.
 
 `elapsedMs` debe ser el delta desde el heartbeat anterior, no el tiempo total de la pista. Se suma solo cuando es un número entre 1 y 7.199.999, y se redondea a segundos; envía `0` durante pausas. Una reproducción nueva se cuenta al cambiar a un `songId` distinto con `isPlaying: true`; reanudar la misma canción no incrementa el total.
 
@@ -1138,7 +1176,7 @@ Reclama un logro activo marcado `clientReported`. Tiene el mismo contrato que [`
 
 #### `GET /pc/stats/me`
 
-Devuelve estadísticas personales del usuario autenticado. Tiene la misma estructura que [`GET /api/stats/me`](#estadísticas-personales).
+Se conserva por compatibilidad y responde `403`; las estadísticas personales solo se muestran mediante YFitops Wrapped.
 
 ---
 
@@ -1214,7 +1252,7 @@ Servicios admitidos: `platform`, `api`, `streaming`, `web`, `mobile`, `desktop`.
 
 #### Tareas de larga duración
 
-- `POST /web/admin/tasks` inicia `{ "type": "library-sync" | "folder-playlist-sync" | "artwork-refresh" | "missing-cover-fill" }` y devuelve `202` con un ID. `missing-cover-fill` revisa primero la carátula incrustada y los archivos locales, y después busca portada solo para canciones globales con `cover_url` vacío; guarda los resultados y actualiza las referencias de playlists.
+- `POST /web/admin/tasks` inicia `{ "type": "library-sync" | "folder-playlist-sync" | "artwork-refresh" | "missing-cover-fill" }` y devuelve `202` con un ID. Para Wrapped, acepta `{ "type": "wrapped-precompile-all", "year": 2026 }`; procesa las cuentas en serie y solo incluye las que tienen actividad en ese año (no usa el total histórico). `GET /web/admin/tasks/:id` expone cuenta actual, fase, porcentaje de render, tiempo transcurrido, cuentas procesadas y totales generados/reutilizados/omitidos/fallidos. Los mismos avances se registran en la consola. El render cede el event loop y limita FFmpeg para mantener receptivo el servidor; se asocian el MP4 y el snapshot que verá el usuario, y el MP4 sustituido se elimina al terminar correctamente. `missing-cover-fill` revisa primero la carátula incrustada y los archivos locales, y después busca portada solo para canciones globales con `cover_url` vacío; guarda los resultados y actualiza las referencias de playlists.
 - La tarea `library-sync` incorpora archivos de audio nuevos, quita del catálogo los que ya no están en la carpeta global y actualiza `title`/`artist` de canciones existentes cuando el nombre sigue el formato `artista - título`. El progreso incluye el contador `updated`.
 - `POST /web/admin/tasks/uploads` acepta `multipart/form-data` con 1–20 archivos de audio en `audio`; el procesamiento posterior queda registrado como `batch-upload`.
 - `POST /web/admin/tasks/mp3-renames` acepta `multipart/form-data` con un CSV UTF-8 de hasta 2 MB en el campo `csv`. La primera fila debe ser `nombreantiguo;nombrenuevo;generoantiguo;generonuevo;eliminar` o `generoantiguo;generonuevo`; no se admiten otros encabezados. Para cambiar solo el género, indica `nombreantiguo` y `generonuevo`, deja vacío `nombrenuevo` y, opcionalmente, indica `generoantiguo` como valor esperado. Para renombrar, completa `nombrenuevo`; para eliminar, rellena solo `eliminar`. El formato de dos columnas unifica un alias globalmente: cada nombre antiguo se reemplaza en todas las canciones globales y sus referencias de playlists. El género nuevo debe ser una sola categoría.
@@ -1249,6 +1287,21 @@ El formato global actualiza las etiquetas en las canciones y sus referencias de 
 
 ---
 
+### Wrapped administrativo
+
+Todas estas rutas requieren sesión web y rol `superadmin`.
+
+- `GET /web/admin/wrapped?year=2026` devuelve `{ "users": [{ "id": "...", "username": "..." }], "schedule": { ... }, "precompiledCount": 12 }`, con las cuentas, la programación y el número de MP4 precompilados vigentes del año. `schedule.cancelled` indica si la publicación está cancelada.
+- `PUT /web/admin/wrapped/release` guarda `{ "year": 2026, "releaseAt": "2026-12-01T18:00:00.000Z", "availabilityDays": 10 }`. La fecha debe pertenecer al año configurado. La disponibilidad mínima es de 5 días y no puede superar el tiempo restante hasta el 1 de enero UTC siguiente. Devuelve el objeto `schedule` con `releaseAt`, `availabilityDays`, `expiresAt`, `cancelled`, `released`, `expired` y `available`; `400` si la fecha o duración no son válidas. Guardar una programación activa otra vez si estaba cancelada.
+- `DELETE /web/admin/wrapped/release` acepta `{ "year": 2026 }`. Cancela la publicación, desactiva los enlaces compartidos y elimina los MP4 precompilados; devuelve `{ "schedule": { ... }, "removed": 2, "removedFiles": 2 }`. Responde `409` si no hay una programación activa o si está en curso una precompilación; una publicación cancelada no se precompila automáticamente ni se puede precompilar manualmente.
+- `POST /web/admin/tasks` acepta `{ "type": "wrapped-precompile-all", "year": 2026 }` para precompilar, de una en una, las cuentas con actividad en ese año. Devuelve `202` con el ID de tarea; `GET /web/admin/tasks/:id` expone el progreso global y de la cuenta actual, fase, porcentaje, tiempo transcurrido, totales y errores. La consola registra los mismos cambios de cuenta/fase/progreso. El trabajo reemplaza los snapshots y vídeos anteriores solo después de generar los nuevos, y elimina los archivos ya sustituidos cuando no siguen referenciados.
+- `DELETE /web/admin/wrapped/precompiled` acepta `{ "year": 2026 }` y elimina las referencias y archivos precompilados del año elegido. Responde `409` si hay una precompilación activa; si no había archivos devuelve `200` con `removed: 0`.
+- `POST /web/admin/wrapped/demo` acepta `{ "userId": "uuid", "year": 2026 }`, encola el render y responde `202` con `{ "jobId": "...", "status": "queued", "phase": "queued", "progress": 0 }`. Solo lee estadísticas; no publica el resumen ni modifica o elimina datos.
+- `GET /web/admin/wrapped/demo/:jobId` devuelve el estado (`queued`, `rendering`, `completed` o `failed`), la fase, el porcentaje real y, si falla, el mensaje de error.
+- `GET /web/admin/wrapped/demo/:jobId/download` descarga el MP4 una vez terminado; responde `409` mientras se renderiza. Los trabajos y temporales caducan tras 30 minutos. Las tres rutas requieren rol `superadmin`; el panel consulta y muestra el progreso durante la generación. `404` si la cuenta, los datos o el trabajo no existen.
+
+El panel está en `/panel-admin/wrapped`. Desde ahí se puede lanzar la precompilación manual, consultar cuentas procesadas de un total, porcentaje y tiempo transcurrido, eliminar los precompilados o cancelar la publicación; las confirmaciones usan diálogos propios de YFitops. El servidor también empieza la precompilación automática 3 horas antes de la fecha programada. Solo se incluyen cuentas con actividad en las estadísticas de ese año (no el total histórico); una cuenta sin actividad no se renderiza ni bajo demanda. Los MP4 viven en `servidor/portadas/wrapped-cache/`, nunca se sirven como archivos estáticos y caducan con Wrapped. Al alcanzar la fecha de caducidad configurada, el servidor elimina los MP4 y sus metadatos, los snapshots compartidos y las tablas anuales de escucha y reproducciones; la limpieza se ejecuta al arrancar y cada cinco minutos. Las estadísticas históricas (`user_listening_stats`) no se borran. Las tablas anuales dejan de recibir nuevos registros después de su caducidad.
+
 ### Versiones
 
 #### `GET /web/updates` y `PUT /web/updates`
@@ -1257,14 +1310,16 @@ El formato global actualiza las etiquetas en las canciones y sus referencias de 
 
 ```json
 {
-  "version": "1.5.0",
-  "versionCode": 12,
+  "version": "1.6.7",
+  "versionCode": 27,
   "packageName": "com.musicapp",
   "apkUrl": "https://servidor.example/app.apk",
   "apkSha256": "64 caracteres hexadecimales",
   "notes": "Notas Android",
   "pc": {
-    "version": "1.4.0",
+    "version": "1.5.7",
+    "buildNumber": 9,
+    "legacyVersion": "1.5.2",
     "exeUrl": "https://servidor.example/app.exe",
     "exeSha256": "64 caracteres hexadecimales",
     "notes": "Notas PC"
@@ -1272,7 +1327,7 @@ El formato global actualiza las etiquetas en las canciones y sus referencias de 
 }
 ```
 
-`PUT` requiere rol `superadmin` y el mismo objeto completo. Las versiones deben tener formato `x.y.z`; `versionCode` debe ser entero positivo; el paquete Android debe ser `com.musicapp`; los enlaces deben usar HTTPS; los hashes pueden ser vacíos o SHA-256 hexadecimal de 64 caracteres; las notas son texto de hasta 10000 caracteres. Responde `400` si los metadatos son inválidos y devuelve el documento actualizado si se guarda correctamente. TV queda fuera de este sistema.
+`PUT` requiere rol `superadmin` y el mismo objeto completo. Las versiones deben tener formato `x.y.z`; `versionCode` debe ser entero positivo; el paquete Android debe ser `com.musicapp`; los enlaces deben usar HTTPS; los hashes pueden ser vacíos o SHA-256 hexadecimal de 64 caracteres; las notas son texto de hasta 10000 caracteres. En `pc`, `buildNumber` y `legacyVersion` son opcionales; el primero debe ser entero positivo y el segundo una versión `x.y.z` o `null`. Si se omiten, se conservan los valores existentes. Responde `400` si los metadatos son inválidos y devuelve el documento actualizado si se guarda correctamente. TV queda fuera de este sistema.
 
 #### `GET /web/version` y `PUT /web/version` (compatibilidad)
 
@@ -1337,20 +1392,26 @@ Requiere rol `superadmin`. Devuelve muestras agregadas por fecha, tipo y platafo
 
 Los tipos son `upload`, `download` y `playback_start`. Las subidas se miden al completar la solicitud de carga del panel; las descargas miden la respuesta de audio del servidor; Android, PC y TV informan el tiempo hasta empezar la reproducción. Las muestras con más de 30 días se eliminan al arrancar el servidor y cada hora. `days` solo admite 7 o 30; el valor predeterminado es 30.
 
+Las descargas de audio se clasifican por el parámetro `yfitops_client` enviado por Android, PC y TV, o por `X-YFitops-Client`. El servidor conserva como respaldo la detección por User-Agent: un navegador reconocido se registra como `web`. Las plataformas válidas son `android`, `pc`, `tv`, `web` y `unknown`; en el panel web, `unknown` se presenta como `Otros / no identificado`. Esta categoría puede incluir muestras históricas creadas antes de las marcas de plataforma o peticiones directas desde herramientas externas; no implica que exista una cuarta aplicación YFitops ni se relabelan muestras históricas ya guardadas.
+
 #### `GET /web/stats/me`
 
-Estadísticas personales del usuario de la cookie web: mismos campos que `GET /api/stats/me` (escucha total y diaria, racha, canción, playlist virtual, artista y género más escuchados). Requiere sesión web autenticada.
+Se conserva por compatibilidad y responde `403`; las estadísticas personales solo se muestran mediante YFitops Wrapped.
 
 #### `GET /web/users/:id/stats`
 
-Devuelve estadísticas y progreso de logros de un usuario. Requiere sesión web autenticada; no requiere rol administrativo.
+Devuelve estadísticas y progreso de logros de un usuario. Requiere sesión web autenticada con rol `superadmin`.
 
 **Respuesta**
 ```json
 {
   "totalListeningSeconds": 45230,
   "totalHours": 12.6,
+  "year": 2026,
+  "yearListeningSeconds": 18000,
+  "yearListeningHours": 5,
   "totalSongsPlayed": 312,
+  "favoritesCount": 24,
   "currentStreak": 5,
   "mostPlayedSong": null,
   "mostPlayedPlaylist": null,
@@ -1360,6 +1421,10 @@ Devuelve estadísticas y progreso de logros de un usuario. Requiere sesión web 
   "achievementsTotal": 100
 }
 ```
+
+`totalListeningSeconds` y `totalHours` son el total histórico y nunca se eliminan por la caducidad de Wrapped. `yearListeningSeconds` y `yearListeningHours` son los datos del año UTC actual y se limpian cuando caduca ese Wrapped.
+
+Incluye el total de canciones favoritas y las reproducciones, además de la canción, playlist, artista y género más escuchados y el progreso de logros. Los campos `mostPlayedSong`, `mostPlayedPlaylist`, `mostPlayedArtist` y `mostPlayedGenre` son `null` cuando aún no hay datos.
 
 ---
 
@@ -1402,7 +1467,7 @@ Renombra una playlist manual. Para `folder`, renombra la colección y actualiza 
 
 #### `POST /web/admin/playlists/:type/:id/songs`
 
-**Body** — `multipart/form-data`, campo `audio`. Con `:type=global`, incorpora la canción al catálogo compartido; con `manual`, la añade a esa playlist. No permite subir a `folder`: las colecciones antiguas se vinculan a una cuenta y su audio ya pertenece al catálogo global. Acepta `.mp3`, `.m4a`, `.wav`, `.flac` y `.ogg`. Responde `201` con el objeto canción; `400` si falta el archivo o el tipo es `folder`, `403` sin permisos y `404` si no existe la playlist.
+**Body** — `multipart/form-data`, campo `audio` y, opcionalmente, campos de texto `title`, `artist`, `album` y `genre`. El panel pide el título y permite completar o corregir los demás metadatos antes de subir. Los valores se guardan en `songs` y, para una playlist manual, en sus referencias. Con `:type=global`, incorpora la canción al catálogo compartido; con `manual`, la añade a esa playlist. No permite subir a `folder`: las colecciones antiguas se vinculan a una cuenta y su audio ya pertenece al catálogo global. Acepta `.mp3`, `.m4a`, `.wav`, `.flac` y `.ogg`. Para MP3, escribe las etiquetas de título/artista/álbum cuando cambian y renombra el archivo físico como `artista - título.mp3` (o `título.mp3` sin artista); si el nombre ya existe, añade un sufijo numérico sin sobrescribirlo. Responde `201` con el objeto canción, incluido `filename`; `400` si falta el archivo, los metadatos enviados no son válidos o el tipo es `folder`, `403` sin permisos y `404` si no existe la playlist.
 
 #### `POST /web/admin/playlists/:type/:id/cover`
 
@@ -1825,6 +1890,74 @@ curl -i "$BASE_URL/bot/stats" \
 | `429` | Se excedió el límite de peticiones; revisa `Retry-After` |
 
 Para `401`, revisa que el header y la clave estén presentes. Para `403`, la clave puede estar desactivada o la IP/clave temporalmente bloqueada; no repitas en bucle. Para `429`, espera el tiempo indicado en `Retry-After` antes de reintentar. El límite de bots es de 240 peticiones por minuto por clave, además del límite global por IP.
+
+---
+
+## QR, sesiones, mantenimiento y YFitops Creators
+
+### Inicio de sesión QR
+
+PC y TV crean una solicitud pública con `POST /auth/qr/requests`:
+
+```json
+{ "deviceType": "pc", "deviceName": "Windows 11" }
+```
+
+`deviceType` acepta `pc` o `tv`; el nombre se limpia y limita a 120 caracteres. La respuesta incluye `requestId`, `requestSecret`, `qrPayload` y `expiresAt`. El QR contiene el ID y el secreto de esa solicitud, que caduca a los 120 segundos. El cliente PC/TV consulta `GET /auth/qr/requests/:requestId?secret=...`; el estado puede ser `pending`, `approved`, `rejected` o `expired`. Si se aprueba, el JWT y el nombre de usuario se entregan una sola vez. No registres el secreto ni el JWT en logs.
+
+La app móvil, con JWT `/api`, consulta antes de aprobar y pide confirmación explícita:
+
+- `POST /api/security/qr/inspect` con `{ "requestId", "requestSecret" }` devuelve nombre/tipo del dispositivo y expiración.
+- `POST /api/security/qr/approve` recibe los mismos campos y crea una sesión PC/TV para esa cuenta.
+- `POST /api/security/qr/reject` recibe los mismos campos y rechaza la solicitud.
+
+Las rutas equivalentes `/pc/security/qr/*` requieren un JWT PC. Las solicitudes ya aprobadas, rechazadas o expiradas no pueden decidirse de nuevo.
+
+### Sesiones y ubicación
+
+`GET /api/security/sessions` (también `/pc/security/sessions`) devuelve las sesiones de la cuenta con `sessionId`, `deviceType`, `deviceName`, fechas, estado `active`, `isCurrent` y `location`. El cliente puede etiquetar la sesión actual con `isCurrent: true`; no debe ofrecer revocarla. Android omite del listado visible las sesiones con `active: false`. Para cerrar otra sesión propia usa `DELETE /api/security/sessions/:sessionId`; `/pc/security/sessions/:sessionId` ofrece el mismo contrato. Una petición para revocar la sesión actual responde `409`; una sesión ya revocada también responde `409`, y una sesión ajena o inexistente responde `404`.
+
+La ubicación no se obtiene por IP ni se envía a servicios externos. Solo la app Android puede solicitar permiso foreground y compartirla explícitamente mediante `PATCH /api/security/location` con `{ "latitude": 40.41, "longitude": -3.70 }`. El servidor redondea ambas coordenadas a dos decimales (precisión aproximada de un kilómetro) y las asocia únicamente a la sesión autenticada. `DELETE /api/security/location` borra la ubicación de esa sesión. Las sesiones antiguas sin ubicación conservan `location: { "available": false }`.
+
+### Suspensión y mantenimiento
+
+Solo superadministración puede suspender/reactivar cuentas con `POST /web/users/:id/suspend` y `POST /web/users/:id/unsuspend`. Una cuenta suspendida no recibe una sesión normal; login responde `403` con `code: "ACCOUNT_SUSPENDED"` y `contact` tomado de `CONTACTO`. Al suspender, se revocan sus sesiones existentes. `DELETE /web/users/:id` elimina la cuenta y sus datos asociados; la operación no permite borrar la cuenta que la ejecuta.
+
+`GET /web/maintenance/status` es público, no almacena caché y devuelve `{ "active": false, "reason": "", "scheduledAt": null }`. Solo superadministración puede usar `GET /web/admin/maintenance` y `PUT /web/admin/maintenance`. El `PUT` recibe:
+
+```json
+{
+  "active": false,
+  "reason": "Actualización planificada",
+  "scheduledAt": "2026-12-10T03:00:00Z"
+}
+```
+
+`scheduledAt` acepta fecha ISO con zona horaria o `null`; programarla solo publica un aviso y no bloquea el uso. Cuando `active` es `true`, los clientes muestran el motivo y las rutas autenticadas rechazan el uso normal con `503 SERVICE_MAINTENANCE`; el superadministrador conserva acceso web para desactivar el modo.
+
+### YFitops Creators
+
+Las rutas Creator usan cookie web. `GET /web/creators/status` informa si la cuenta está autorizada; `GET /web/creators` lista sus subidas. `POST /web/creators` recibe `multipart/form-data` con `title`, `artists` separados por comas, `genre`, `audio` y una `cover` opcional. Audio: MP3, M4A, WAV, FLAC u OGG, hasta 100 MB. Portada: PNG/JPEG/WebP, hasta 8 MB; el servidor la convierte a WebP. La canción procesada se incorpora a la biblioteca global.
+
+Superadministración consulta permisos con `GET /web/admin/creators/permissions` y los concede/revoca con `PUT /web/admin/users/:id/creator-permission` y `{ "enabled": true }`.
+
+### Compartir canciones y evitar sobrescrituras de playlists
+
+Las rutas autenticadas `POST /api/songs/:id/share`, `POST /pc/songs/:id/share` y `POST /web/songs/:id/share` generan enlaces para canciones de la biblioteca global. Responden con `shareUrl` y `appUrl`. La lectura de un enlace no requiere sesión: `GET /api/songs/shared/:token` (también `/pc/` o `/web/`) devuelve los metadatos y la ruta de audio; una canción retirada o un token inválido da `404`. Los tokens se almacenan como hash y los enlaces creados por un usuario se revocan al eliminar esa cuenta.
+
+Las playlists manuales recibidas incluyen `revision`. Envía ese valor en `PUT /api/playlists/:id` (también `/pc/` y `/web/`); la subida de portada usa el campo multipart `revision`. Si la playlist cambió desde que se leyó, el servidor conserva la versión actual y responde `409`:
+
+```json
+{
+  "code": "PLAYLIST_EDIT_CONFLICT",
+  "error": "La playlist cambió desde que la abriste. Recarga la versión más reciente antes de guardar.",
+  "latestPlaylist": { "id": "…", "revision": "…" }
+}
+```
+
+El cliente debe presentar la versión reciente para que el usuario revise los cambios antes de volver a guardar; no debe reintentar silenciosamente con la revisión nueva.
+
+Las contraseñas nuevas deben tener entre 8 y 20 caracteres; se mantienen además las reglas de composición existentes. Para los APK/EXE, el cliente trata una diferencia de patch como opcional y no vuelve a interrumpir después de cancelarla; los cambios de versión minor o major requieren actualizar.
 
 ---
 

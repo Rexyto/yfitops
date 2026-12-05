@@ -133,7 +133,8 @@ export async function readUsers() {
       favorites: parseJsonField(row.favorites, []),
       songs: parseJsonField(row.songs, []),
       mustChangePassword: Boolean(row.must_change_password),
-      authVersion: Number(row.auth_version || 0)
+      authVersion: Number(row.auth_version || 0),
+      suspendedAt: row.suspended_at || null
     }));
   } catch (error) {
     console.error('[STORAGE] Error leyendo usuarios:', error.message);

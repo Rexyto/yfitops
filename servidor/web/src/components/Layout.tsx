@@ -24,13 +24,6 @@ const UsersIcon = () => (
   </svg>
 );
 
-const StatsIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-    <line x1="12" y1="2" x2="12" y2="22"/>
-    <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
-  </svg>
-);
-
 const VersionIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
     <path d="M12 2v20m-7-5h14M5 9h14M9 14h6"/>
@@ -53,6 +46,13 @@ const CreditsIcon = () => (
 const SpotifyIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
     <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm4.59 14.42a.75.75 0 0 1-1.03.24c-2.8-1.72-6.32-2.1-10.47-1.15a.75.75 0 1 1-.34-1.46c4.54-1.04 8.44-.59 11.6 1.34.35.22.46.68.24 1.03Zm1.47-3.27a.94.94 0 0 1-1.29.31c-3.2-1.97-8.08-2.54-11.87-1.39a.94.94 0 1 1-.55-1.8c4.33-1.32 9.7-.68 13.4 1.6.44.27.58.84.31 1.28Zm.13-3.4c-3.84-2.28-10.17-2.49-13.84-1.37a1.13 1.13 0 1 1-.66-2.16c4.21-1.28 11.2-1.03 15.62 1.59a1.13 1.13 0 0 1-1.12 1.94Z"/>
+  </svg>
+);
+
+const CreatorsIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 3v18M3 12h18" />
+    <circle cx="12" cy="12" r="9" />
   </svg>
 );
 
@@ -81,6 +81,7 @@ export default function Layout({
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl ?? null);
+  const [canCreate, setCanCreate] = useState(false);
 
   useEffect(() => {
     setAvatarUrl(user.avatarUrl ?? null);
@@ -98,10 +99,23 @@ export default function Layout({
     return () => { active = false; };
   }, [user.username, user.avatarUrl]);
 
+  useEffect(() => {
+    let active = true;
+    fetch('/web/creators/status', { credentials: 'include' })
+      .then(response => response.ok ? response.json() : null)
+      .then(status => {
+        if (active) setCanCreate(status?.enabled === true);
+      })
+      .catch(error => {
+        if (active) console.error('[WEB] No se pudo consultar el permiso de Creators:', error);
+      });
+    return () => { active = false; };
+  }, [user.username]);
+
   const nav = [
     { path: '/home', label: 'Inicio', icon: HomeIcon },
     { path: '/spotify', label: 'Vincular Spotify', icon: SpotifyIcon },
-    { path: '/stats', label: 'Mis stats', icon: StatsIcon },
+    ...(canCreate ? [{ path: '/creators', label: 'YFitops Creators', icon: CreatorsIcon }] : []),
     { path: '/version', label: 'Descargas', icon: VersionIcon },
     { path: '/credits', label: 'Créditos', icon: CreditsIcon }
   ];

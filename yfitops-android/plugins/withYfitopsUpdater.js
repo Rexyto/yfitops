@@ -6,42 +6,54 @@ const {
   withMainApplication,
 } = require('@expo/config-plugins');
 
-function withUpdaterPackage(config) {
-  return withMainApplication(config, mod => {
-    const importLine = 'import com.musicapp.YfitopsUpdaterPackage';
-    if (!mod.modResults.contents.includes(importLine)) {
-      mod.modResults.contents = mod.modResults.contents.replace(
-        /^package .*$/m,
-        match => `${match}\n\n${importLine}`
-      );
-    }
-
-    const packageList = /PackageList\(this\)\.packages\.apply\s*\{/;
-    if (!packageList.test(mod.modResults.contents)) {
-      throw new Error('Could not register YfitopsUpdaterPackage in MainApplication');
-    }
-    if (!mod.modResults.contents.includes('add(YfitopsUpdaterPackage())')) {
-      mod.modResults.contents = mod.modResults.contents.replace(
-        packageList,
-        match => `${match}\n        add(YfitopsUpdaterPackage())`
-      );
-    }
-    return mod;
-  });
+function getPackagePath(packageName) {
+  if (typeof packageName !== 'string' || !/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(packageName)) {
+    throw new Error('Yfitops updater requires a valid Android package name.');
+  }
+  return packageName.split('.');
 }
 
-function withUpdaterProvider(config) {
-  return withAndroidManifest(config, mod => {
-    const application = mod.modResults.manifest.application?.[0];
-    if (!application) throw new Error('Android manifest has no application element');
+module.exports = function withYfitopsUpdater(config) {
+  const packageName = config.android && config.android.package;
+  const packagePath = getPackagePath(packageName);
+  const javaPackagePath = packagePath.join(path.sep);
+  const pluginDir = __dirname;
 
-    application.provider ||= [];
-    const authority = '${applicationId}.fileprovider';
-    if (!application.provider.some(provider => provider.$?.['android:authorities'] === authority)) {
+  config = withMainApplication(config, mod => {
+    let contents = mod.modResults.contents;
+    const packageImport = `import ${packageName}.YfitopsUpdaterPackage`;
+    if (!contents.includes(packageImport)) {
+      const packageDeclaration = /^(package\s+[\w.]+\s*\n)/m;
+      if (!packageDeclaration.test(contents)) {
+        throw new Error('Unable to register YfitopsUpdater: MainApplication has no package declaration.');
+      }
+      contents = contents.replace(packageDeclaration, `$1\n${packageImport}\n`);
+    }
+
+    const packageList = /(PackageList\(this\)\.packages\.apply\s*\{)/;
+    if (!contents.includes('add(YfitopsUpdaterPackage())')) {
+      if (!packageList.test(contents)) {
+        throw new Error('Unable to register YfitopsUpdater in MainApplication.');
+      }
+      contents = contents.replace(packageList, '$1\n          add(YfitopsUpdaterPackage())');
+    }
+
+    mod.modResults.contents = contents;
+    return mod;
+  });
+
+  config = withAndroidManifest(config, mod => {
+    const application = mod.modResults.manifest.application?.[0];
+    if (!application) throw new Error('Unable to configure the Yfitops APK installer provider.');
+    application.provider = application.provider || [];
+    if (!application.provider.some(provider =>
+      provider.$?.['android:name'] === 'androidx.core.content.FileProvider'
+      && provider.$?.['android:authorities'] === '${applicationId}.yfitops.fileprovider'
+    )) {
       application.provider.push({
         $: {
           'android:name': 'androidx.core.content.FileProvider',
-          'android:authorities': authority,
+          'android:authorities': '${applicationId}.yfitops.fileprovider',
           'android:exported': 'false',
           'android:grantUriPermissions': 'true',
         },
@@ -53,27 +65,50 @@ function withUpdaterProvider(config) {
         }],
       });
     }
+    application.receiver = application.receiver || [];
+    if (!application.receiver.some(receiver =>
+      receiver.$?.['android:name'] === `${packageName}.YfitopsWidgetProvider`
+    )) {
+      application.receiver.push({
+        $: {
+          'android:name': `${packageName}.YfitopsWidgetProvider`,
+          'android:exported': 'false',
+        },
+        'intent-filter': [{
+          action: [{ $: { 'android:name': 'android.appwidget.action.APPWIDGET_UPDATE' } }],
+        }],
+        'meta-data': [{
+          $: {
+            'android:name': 'android.appwidget.provider',
+            'android:resource': '@xml/yfitops_widget_info',
+          },
+        }],
+      });
+    }
     return mod;
   });
-}
 
-function withUpdaterFiles(config) {
   return withDangerousMod(config, ['android', async mod => {
-    const pluginDirectory = __dirname;
-    const androidRoot = mod.modRequest.platformProjectRoot;
-    const packageDirectory = path.join(androidRoot, 'app', 'src', 'main', 'java', 'com', 'musicapp');
-    const resourceDirectory = path.join(androidRoot, 'app', 'src', 'main', 'res', 'xml');
-    await fs.promises.mkdir(packageDirectory, { recursive: true });
-    await fs.promises.mkdir(resourceDirectory, { recursive: true });
-    for (const filename of ['YfitopsUpdaterModule.java', 'YfitopsUpdaterPackage.java']) {
-      await fs.promises.copyFile(path.join(pluginDirectory, 'android', filename), path.join(packageDirectory, filename));
+    const projectRoot = mod.modRequest.platformProjectRoot;
+    const sourceDir = path.join(projectRoot, 'app', 'src', 'main', 'java', ...packagePath);
+    const resourceDir = path.join(projectRoot, 'app', 'src', 'main', 'res', 'xml');
+    await fs.promises.mkdir(sourceDir, { recursive: true });
+    await fs.promises.mkdir(resourceDir, { recursive: true });
+
+    for (const file of ['YfitopsUpdaterModule.java', 'YfitopsUpdaterPackage.java', 'YfitopsWidgetProvider.java']) {
+      const source = await fs.promises.readFile(path.join(pluginDir, 'android', file), 'utf8');
+      const namespacedSource = source.replaceAll('__PACKAGE_NAME__', packageName);
+      await fs.promises.writeFile(path.join(sourceDir, file), namespacedSource, 'utf8');
     }
-    await fs.promises.writeFile(
-      path.join(resourceDirectory, 'yfitops_file_paths.xml'),
-      '<?xml version="1.0" encoding="utf-8"?>\n<paths xmlns:android="http://schemas.android.com/apk/res/android"><cache-path name="apk_updates" path="apk-updates/" /></paths>\n'
+    for (const file of ['yfitops_file_paths.xml', 'yfitops_widget_info.xml']) {
+      await fs.promises.copyFile(path.join(pluginDir, 'android', file), path.join(resourceDir, file));
+    }
+    const layoutDir = path.join(projectRoot, 'app', 'src', 'main', 'res', 'layout');
+    await fs.promises.mkdir(layoutDir, { recursive: true });
+    await fs.promises.copyFile(
+      path.join(pluginDir, 'android', 'yfitops_widget.xml'),
+      path.join(layoutDir, 'yfitops_widget.xml')
     );
     return mod;
   }]);
-}
-
-module.exports = config => withUpdaterFiles(withUpdaterProvider(withUpdaterPackage(config)));
+};

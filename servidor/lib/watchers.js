@@ -243,8 +243,14 @@ export async function watchCanciones() {
     awaitWriteFinish: { stabilityThreshold: 1500, pollInterval: 250 },
   });
   songWatcher
-    .on('add', filePath => scheduleFlush(path.basename(filePath)))
-    .on('change', filePath => scheduleFlush(path.basename(filePath)))
+    .on('add', filePath => {
+      const filename = path.basename(filePath);
+      if (!filename.startsWith('creator-')) scheduleFlush(filename);
+    })
+    .on('change', filePath => {
+      const filename = path.basename(filePath);
+      if (!filename.startsWith('creator-')) scheduleFlush(filename);
+    })
     .on('unlink', filePath => scheduleFlush(path.basename(filePath)))
     .on('error', error => console.error('[SONG WATCHER] Error vigilando la biblioteca global:', error.message));
   return songWatcher;

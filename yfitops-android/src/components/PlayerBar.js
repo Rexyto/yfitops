@@ -1,5 +1,5 @@
 import React, { useContext, useState } from 'react';
-import { Alert, View, StyleSheet, TouchableOpacity, Modal, Image, Text } from 'react-native';
+import { ActivityIndicator, Alert, View, StyleSheet, TouchableOpacity, Modal, Image, Text } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from '../components/Icon';
 import { MusicContext, usePlaybackProgress } from '../context/MusicContext';
@@ -21,8 +21,19 @@ export default function PlayerBar() {
   const styles = makeStyles(colors);
   const playbackActive = isPlaying || isPlaybackPending;
   const NAV_HEIGHT = 59 + insets.bottom;
+  const hasRemoteSong = remotePlayback?.song
+    && remotePlayback.song.id !== null
+    && remotePlayback.song.id !== undefined
+    && typeof remotePlayback.song.title === 'string'
+    && remotePlayback.song.title.trim().length > 0;
+  const hasLocalSong = currentSong
+    && currentSong.id !== null
+    && currentSong.id !== undefined
+    && typeof currentSong.title === 'string'
+    && currentSong.title.trim().length > 0;
+  const localPlaybackTakesPriority = hasLocalSong && (isPlaying || isPlaybackPending);
 
-  if (remotePlayback) {
+  if (remotePlayback && hasRemoteSong && !localPlaybackTakesPriority) {
     const remoteSong = remotePlayback.song;
     const remoteDevice = remotePlayback.deviceType === 'pc' ? t('player.device.pc') : t('player.device.mobile');
     const runRemoteAction = action => {
@@ -72,7 +83,7 @@ export default function PlayerBar() {
       </View>
     );
   }
-  if (!currentSong) return null;
+  if (!hasLocalSong) return null;
 
   const progress = duration > 0 ? position / duration : 0;
   const cover = resolveMediaUrl(SERVER_URL, currentSong.coverUrl);
@@ -93,7 +104,7 @@ export default function PlayerBar() {
             accessibilityLabel={t('player.open', currentSong.title)}
           >
             {cover
-              ? <Image source={{ uri: cover }} style={styles.cover} />
+              ? <Image source={{ uri: cover }} style={styles.cover} resizeMethod="resize" fadeDuration={0} />
               : <View style={[styles.cover, styles.coverEmpty]}>
                   <Icon name="musical-note" size={20} color={colors.textFaint} />
                 </View>
@@ -117,9 +128,12 @@ export default function PlayerBar() {
             style={styles.playBtn}
             accessibilityRole="button"
             accessibilityLabel={playbackActive ? t('player.pause') : t('player.play')}
+            accessibilityState={{ busy: isPlaybackPending }}
             hitSlop={8}
           >
-            <Icon name={playbackActive ? 'pause' : 'play'} size={23} color={colors.text} />
+            {isPlaybackPending
+              ? <ActivityIndicator size="small" color={colors.text} />
+              : <Icon name={playbackActive ? 'pause' : 'play'} size={23} color={colors.text} />}
           </TouchableOpacity>
           <TouchableOpacity
             onPress={playNext}

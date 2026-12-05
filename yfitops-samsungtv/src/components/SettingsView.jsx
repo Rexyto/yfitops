@@ -32,7 +32,7 @@ export default function SettingsView({ appVersion }) {
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
   const [logsOpen, setLogsOpen] = useState(false);
-  const [profilePrivacy, setProfilePrivacy] = useState({ bio: '', isPublic: false, shareStats: false });
+  const [profilePrivacy, setProfilePrivacy] = useState({ bio: '', isPublic: false });
   const [privacyError, setPrivacyError] = useState('');
   const [privacyBusy, setPrivacyBusy] = useState(false);
 
@@ -49,7 +49,6 @@ export default function SettingsView({ appVersion }) {
         if (!cancelled) setProfilePrivacy({
           bio: data.bio || '',
           isPublic: Boolean(data.isPublic),
-          shareStats: Boolean(data.shareStats),
         });
       })
       .catch(loadError => { if (!cancelled) setPrivacyError(loadError.message); });
@@ -193,19 +192,9 @@ export default function SettingsView({ appVersion }) {
                 onChange={event => setProfilePrivacy(current => ({
                   ...current,
                   isPublic: event.target.checked,
-                  shareStats: event.target.checked ? current.shareStats : false,
                 }))}
               />
               {profilePrivacy.isPublic ? t('settings.privacy.public') : t('settings.privacy.private')}
-            </label>
-            <label style={{ ...styles.privacyToggle, opacity: profilePrivacy.isPublic ? 1 : 0.5 }}>
-              <input
-                type="checkbox"
-                checked={profilePrivacy.shareStats}
-                disabled={!profilePrivacy.isPublic}
-                onChange={event => setProfilePrivacy(current => ({ ...current, shareStats: event.target.checked }))}
-              />
-              {t('settings.privacy.shareStats')}
             </label>
             {profilePrivacy.isPublic && profile?.username && (
               <p style={styles.privacyLink}>{`${PUBLIC_WEB_URL}/profile/${encodeURIComponent(profile.username)}`}</p>
@@ -293,7 +282,7 @@ export default function SettingsView({ appVersion }) {
 
           {/* Versión */}
           <Section ref={el => (sectionRefs.current.version = el)} title={t('settings.version.title')}>
-            <span style={styles.versionTag}>YFitops TV v{appVersion || '1.3.0'}</span>
+            <span style={styles.versionTag}>YFitops TV v{appVersion || '1.4.1'}</span>
           </Section>
         </div>
       </div>

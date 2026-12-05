@@ -2,8 +2,9 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import { JWT_SECRET, WEB_JWT_SECRET, PC_JWT_SECRET } from './config.js';
-import { getConnection } from './mysql.js';
+import { getConnection, isDatabaseConnectionError } from './mysql.js';
 import { readUsers, writeUsers, findBotApiKeyByKey, recordBotApiKeyUsage } from './storage.js';
+import { rejectMaintenanceUse } from './serviceState.js';
 
 const BCRYPT_ROUNDS = 12;
 
@@ -53,8 +54,8 @@ export function generateTemporaryPassword() {
 }
 
 export function passwordValidationError(password) {
-  if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
-    return 'La contraseña debe tener entre 12 y 128 caracteres';
+  if (typeof password !== 'string' || password.length < 8 || password.length > 20) {
+    return 'La contraseña debe tener entre 8 y 20 caracteres';
   }
   if (/\s/.test(password)) return 'La contraseña no puede contener espacios';
   const categories = [
@@ -89,10 +90,42 @@ export async function changeRequiredPassword(users, user, currentPassword, newPa
   return { user };
 }
 
-async function hasCurrentAuthVersion(userId, authVersion) {
+async function hasCurrentAuthVersion(user) {
   const pool = await getConnection();
-  const [rows] = await pool.execute('SELECT auth_version FROM users WHERE id = ?', [userId]);
-  return rows.length > 0 && Number(rows[0].auth_version || 0) === Number(authVersion || 0);
+  const [rows] = await pool.execute(
+    'SELECT auth_version, suspended_at FROM users WHERE id = ?',
+    [user.id]
+  );
+  if (!rows.length || Number(rows[0].auth_version || 0) !== Number(user.authVersion || 0)) return false;
+  return !rows[0].suspended_at || user.username === 'rexy';
+}
+
+async function hasActiveDeviceSession(userId, sessionId) {
+  const pool = await getConnection();
+  const [rows] = await pool.execute(
+    `SELECT id, last_seen_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 MINUTE) AS should_touch
+     FROM device_sessions WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
+    [sessionId, userId]
+  );
+  if (!rows.length) return false;
+  if (Number(rows[0].should_touch)) {
+    await pool.execute(
+      `UPDATE device_sessions SET last_seen_at = UTC_TIMESTAMP()
+       WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
+      [sessionId, userId]
+    );
+  }
+  return true;
+}
+
+async function isCurrentTokenActive(user) {
+  if (!(await hasCurrentAuthVersion(user))) return false;
+  if (Object.prototype.hasOwnProperty.call(user, 'sessionId')) {
+    return typeof user.sessionId === 'string'
+      && user.sessionId.length > 0
+      && hasActiveDeviceSession(user.id, user.sessionId);
+  }
+  return true;
 }
 
 export async function authMiddleware(req, res, next) {
@@ -105,14 +138,17 @@ export async function authMiddleware(req, res, next) {
     return res.status(401).json({ error: 'Token inválido' });
   }
   try {
-    if (!(await hasCurrentAuthVersion(user.id, user.authVersion))) {
+    if (!(await isCurrentTokenActive(user))) {
       return res.status(401).json({ error: 'La sesión ya no es válida; inicia sesión de nuevo' });
     }
+    if (await rejectMaintenanceUse(user, res, true)) return;
     req.user = user;
     return next();
   } catch (error) {
     console.error('[AUTH] No se pudo comprobar la versión de sesión:', error.message);
-    return res.status(503).json({ error: 'No se pudo validar la sesión' });
+    return res.status(503).json(isDatabaseConnectionError(error)
+      ? { error: 'La base de datos no responde; vuelve a intentarlo en unos instantes.', code: 'DATABASE_UNAVAILABLE' }
+      : { error: 'No se pudo validar la sesión' });
   }
 }
 
@@ -126,14 +162,17 @@ export async function webAuthMiddleware(req, res, next) {
     return res.status(401).json({ error: 'Sesión expirada' });
   }
   try {
-    if (!(await hasCurrentAuthVersion(user.id, user.authVersion))) {
+    if (!(await isCurrentTokenActive(user))) {
       return res.status(401).json({ error: 'La sesión ya no es válida; inicia sesión de nuevo' });
     }
+    if (await rejectMaintenanceUse(user, res, true)) return;
     req.webUser = user;
     return next();
   } catch (error) {
     console.error('[AUTH] No se pudo comprobar la versión de sesión web:', error.message);
-    return res.status(503).json({ error: 'No se pudo validar la sesión' });
+    return res.status(503).json(isDatabaseConnectionError(error)
+      ? { error: 'La base de datos no responde; vuelve a intentarlo en unos instantes.', code: 'DATABASE_UNAVAILABLE' }
+      : { error: 'No se pudo validar la sesión' });
   }
 }
 
@@ -193,9 +232,10 @@ export async function pcAuthMiddleware(req, res, next) {
     return res.status(401).json({ error: 'Token inválido' });
   }
   try {
-    if (!(await hasCurrentAuthVersion(user.id, user.authVersion))) {
+    if (!(await isCurrentTokenActive(user))) {
       return res.status(401).json({ error: 'La sesión ya no es válida; inicia sesión de nuevo' });
     }
+    if (await rejectMaintenanceUse(user, res, true)) return;
     req.pcUser = user;
     return next();
   } catch (error) {

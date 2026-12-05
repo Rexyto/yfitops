@@ -1,3 +1,5 @@
+import { getPcDeviceName } from './deviceInfo';
+
 const SERVER_URL = 'https://yfitops.duckdns.org';
 export const PUBLIC_WEB_URL = 'https://yfitops.duckdns.org';
 
@@ -16,10 +18,11 @@ function headers(token) {
 // ─── Auth ────────────────────────────────────────────────────────────────────
 
 export async function pcLogin(username, password) {
+  const deviceName = await getPcDeviceName();
   const r = await fetch(`${SERVER_URL}/pc/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, deviceType: 'pc', deviceName }),
   });
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || 'Credenciales incorrectas');
@@ -31,10 +34,11 @@ export async function pcLogin(username, password) {
 }
 
 export async function pcChangeTemporaryPassword(username, currentPassword, newPassword, confirmPassword) {
+  const deviceName = await getPcDeviceName();
   const response = await fetch(`${SERVER_URL}/pc/password/change`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, currentPassword, newPassword, confirmPassword }),
+    body: JSON.stringify({ username, currentPassword, newPassword, confirmPassword, deviceType: 'pc', deviceName }),
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'No se pudo cambiar la contraseña');
@@ -59,8 +63,8 @@ export async function pcVerify(token) {
 
 // ─── Versión / Changelog ─────────────────────────────────────────────────────
 
-export async function pcVersion(token) {
-  const r = await fetch(`${SERVER_URL}/pc/version`, { headers: headers(token) });
+export async function pcVersion(token, buildNumber = 1) {
+  const r = await fetch(`${SERVER_URL}/pc/version?buildNumber=${encodeURIComponent(buildNumber)}`, { headers: headers(token) });
   if (!r.ok) return null;
   return r.json(); // { version, exeUrl, exeSha256 }
 }
@@ -230,7 +234,13 @@ export async function pcUpdatePlaylist(token, playlistId, updates) {
     body: JSON.stringify(updates),
   });
   const data = await r.json();
-  if (!r.ok) throw new Error(data.error || 'Error actualizando playlist');
+  if (!r.ok) {
+    const error = new Error(data.error || 'Error actualizando playlist');
+    error.status = r.status;
+    error.code = data.code;
+    error.latestPlaylist = data.latestPlaylist;
+    throw error;
+  }
   return data;
 }
 
@@ -251,6 +261,23 @@ export async function pcSharePlaylist(token, playlistId) {
   });
   if (!r.ok) throw new Error('Error creando el enlace');
   return r.json();
+}
+
+export async function pcCreateSongShare(token, songId) {
+  const response = await fetch(`${SERVER_URL}/pc/songs/${encodeURIComponent(songId)}/share`, {
+    method: 'POST',
+    headers: headers(token),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No se pudo compartir la canción');
+  return data;
+}
+
+export async function pcFetchSharedSong(shareToken) {
+  const response = await fetch(`${SERVER_URL}/pc/songs/shared/${encodeURIComponent(shareToken)}`);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No se pudo abrir la canción compartida');
+  return data;
 }
 
 export async function pcFetchSharedPlaylist(shareToken) {
@@ -311,16 +338,24 @@ export async function pcRemovePlaylistCollaborator(token, playlistId, username) 
   return data;
 }
 
-export async function pcUploadPlaylistCover(token, playlistId, file) {
+export async function pcUploadPlaylistCover(token, playlistId, file, revision) {
   const form = new FormData();
   form.append('cover', file);
+  form.append('revision', revision || '');
   const r = await fetch(`${SERVER_URL}/pc/playlists/${encodeURIComponent(playlistId)}/cover`, {
     method: 'POST',
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     body: form,
   });
-  if (!r.ok) throw new Error('Error subiendo la portada de la playlist');
-  return r.json();
+  const data = await r.json();
+  if (!r.ok) {
+    const error = new Error(data.error || 'Error subiendo la portada de la playlist');
+    error.status = r.status;
+    error.code = data.code;
+    error.latestPlaylist = data.latestPlaylist;
+    throw error;
+  }
+  return data;
 }
 
 // ─── Smart playlists ─────────────────────────────────────────────────────────
@@ -388,7 +423,11 @@ export async function pcFetchPlayback(token, deviceId) {
   const response = await fetch(`${SERVER_URL}/pc/playback?deviceId=${encodeURIComponent(deviceId)}`, {
     headers: headers(token),
   });
-  if (!response.ok) throw new Error('No se pudo consultar la reproducción en otros dispositivos');
+  if (!response.ok) {
+    const error = new Error('No se pudo consultar la reproducción en otros dispositivos');
+    error.status = response.status;
+    throw error;
+  }
   return response.json();
 }
 
@@ -476,8 +515,89 @@ export async function pcClaimAchievement(token, achievementId) {
   return data; // { ok, alreadyUnlocked, achievement }
 }
 
-export async function pcFetchStats(token) {
-  const r = await fetch(`${SERVER_URL}/pc/stats/me`, { headers: headers(token) });
-  if (!r.ok) return null;
-  return r.json();
+export async function pcFetchWrappedRelease(token, year = new Date().getUTCFullYear()) {
+  const response = await fetch(`${SERVER_URL}/pc/wrapped/release?year=${encodeURIComponent(year)}`, {
+    headers: headers(token),
+    cache: 'no-store',
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No se pudo consultar la fecha de Wrapped');
+  return data;
+}
+
+export async function pcFetchWrapped(token, year = new Date().getUTCFullYear()) {
+  const response = await fetch(`${SERVER_URL}/pc/wrapped/${encodeURIComponent(year)}`, {
+    headers: headers(token),
+    cache: 'no-store',
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No se pudo cargar Wrapped');
+  return data;
+}
+
+export async function pcShareWrapped(token, year = new Date().getUTCFullYear()) {
+  const response = await fetch(`${SERVER_URL}/pc/wrapped/${encodeURIComponent(year)}/share`, {
+    method: 'POST',
+    headers: headers(token),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No se pudo compartir Wrapped');
+  return data;
+}
+
+export async function pcFetchWrappedVideoStatus(token, year = new Date().getUTCFullYear()) {
+  const response = await fetch(`${SERVER_URL}/pc/wrapped/${encodeURIComponent(year)}/video/status`, {
+    headers: headers(token),
+    cache: 'no-store',
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No se pudo consultar el progreso del vídeo');
+  return data;
+}
+
+async function readWrappedVideo(response, onProgress) {
+  if (!response.ok) {
+    const data = await response.json();
+    throw new Error(data.error || 'No se pudo descargar el vídeo de Wrapped');
+  }
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const blob = await response.blob();
+    onProgress(100);
+    return blob;
+  }
+  const total = Number(response.headers.get('content-length')) || 0;
+  const chunks = [];
+  let received = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.byteLength;
+    onProgress(total > 0 ? Math.min(100, Math.floor(received / total * 100)) : null);
+  }
+  onProgress(100);
+  return new Blob(chunks, { type: 'video/mp4' });
+}
+
+export async function pcDownloadWrappedVideo(token, year = new Date().getUTCFullYear(), onProgress = () => {}, signal) {
+  const response = await fetch(`${SERVER_URL}/pc/wrapped/${encodeURIComponent(year)}/video`, {
+    headers: headers(token),
+    signal,
+  });
+  return readWrappedVideo(response, onProgress);
+}
+
+export async function pcFetchSharedWrappedVideoStatus(shareToken) {
+  const response = await fetch(`${SERVER_URL}/api/wrapped/shared/${encodeURIComponent(shareToken)}/video/status`, {
+    cache: 'no-store',
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'No se pudo consultar el progreso del vídeo');
+  return data;
+}
+
+export async function pcDownloadSharedWrappedVideo(shareToken, onProgress = () => {}, signal) {
+  const response = await fetch(`${SERVER_URL}/api/wrapped/shared/${encodeURIComponent(shareToken)}/video`, { signal });
+  return readWrappedVideo(response, onProgress);
 }

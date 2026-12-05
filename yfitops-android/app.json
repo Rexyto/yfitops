@@ -2,7 +2,7 @@
   "expo": {
     "name": "YFitops",
     "slug": "yfitops",
-    "version": "1.5.0",
+    "version": "1.6.7",
     "scheme": "yfitops",
     "newArchEnabled": false,
     "orientation": "portrait",
@@ -32,7 +32,7 @@
         "backgroundColor": "#ffffff"
       },
       "package": "com.musicapp",
-      "versionCode": 15,
+      "versionCode": 27,
       "intentFilters": [
         {
           "action": "VIEW",
@@ -47,6 +47,16 @@
               "scheme": "https",
               "host": "yfitops.duckdns.org",
               "pathPrefix": "/share/collaborator/"
+            },
+            {
+              "scheme": "https",
+              "host": "yfitops.duckdns.org",
+              "pathPrefix": "/share/song/"
+            },
+            {
+              "scheme": "https",
+              "host": "yfitops.duckdns.org",
+              "pathPrefix": "/share/wrapped/"
             }
           ],
           "category": ["BROWSABLE", "DEFAULT"]
@@ -67,6 +77,26 @@
             {
               "scheme": "yfitops",
               "host": "collaborator"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        },
+        {
+          "action": "VIEW",
+          "data": [
+            {
+              "scheme": "yfitops",
+              "host": "song"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        },
+        {
+          "action": "VIEW",
+          "data": [
+            {
+              "scheme": "yfitops",
+              "host": "wrapped"
             }
           ],
           "category": ["BROWSABLE", "DEFAULT"]
@@ -101,6 +131,29 @@
         "expo-av",
         {
           "microphonePermission": false
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Permite a YFitops acceder a tus vídeos para guardar el Wrapped.",
+          "savePhotosPermission": "Permite a YFitops guardar el vídeo Wrapped en tu galería.",
+          "granularPermissions": ["video"]
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Permite a YFitops usar la cámara para escanear un QR de inicio de sesión.",
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Permite a YFitops compartir tu ubicación con tus sesiones solo cuando lo activas.",
+          "isAndroidBackgroundLocationEnabled": false,
+          "isAndroidForegroundServiceEnabled": false
         }
       ]
     ],

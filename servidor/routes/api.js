@@ -27,6 +27,10 @@ import { parsePlaylistPageQuery } from '../lib/pagination.js';
 import { recordPerformanceMetric } from '../lib/performanceMetrics.js';
 import { registerSpotifyRoutes } from '../lib/spotify.js';
 import { registerPlaybackRoutes, updatePlaybackSession } from '../lib/playbackSessions.js';
+import { createDeviceSession, normalizeDeviceName } from '../lib/deviceSessions.js';
+import { registerQrRequestRoutes, registerSecurityRoutes } from '../lib/securityRoutes.js';
+import { getUserRole, rejectUnavailableLogin } from '../lib/serviceState.js';
+import { registerWrappedPublicRoutes, registerWrappedUserRoutes } from '../lib/wrappedRoutes.js';
 
 // Busca una canción por id tanto en la biblioteca principal (data.songs)
 // como en las canciones de las playlists de carpeta (dataPl.playlists[].songs).
@@ -44,12 +48,16 @@ function findSongMeta(songId, data, dataPl) {
 }
 
 export default function apiRoutes(app) {
+  registerQrRequestRoutes(app);
+  registerSecurityRoutes(app, '/api', authMiddleware, req => req.user);
   registerSmartPlaylistRoutes(app, '/api', authMiddleware, req => req.user);
   registerUserPlaylistRoutes(app, '/api', authMiddleware, req => req.user);
   registerUserAccountRoutes(app, '/api', authMiddleware, req => req.user);
   registerSpotifyRoutes(app, '/api', authMiddleware, req => req.user);
   registerPlaybackRoutes(app, '/api', authMiddleware, req => req.user);
   registerRadioRoutes(app, '/api', authMiddleware);
+  registerWrappedUserRoutes(app, '/api', authMiddleware, req => req.user.id);
+  registerWrappedPublicRoutes(app);
   const adminOnly = (req, res) => res.status(403).json({ error: 'La biblioteca solo se modifica desde el panel de administración' });
   app.post('/api/upload', authMiddleware, adminOnly);
   app.put('/api/songs/:id', authMiddleware, adminOnly);
@@ -66,19 +74,26 @@ export default function apiRoutes(app) {
     const user = users.find(u => u.username === username);
     const verification = user ? await verifyPassword(password, user.password) : { valid: false };
     if (!verification.valid) return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
+    if (await rejectUnavailableLogin(user, res)) return;
     if (verification.upgradedHash) {
       user.password = verification.upgradedHash;
       await writeUsers(users);
     }
     if (user.mustChangePassword) return res.json({ mustChangePassword: true, username: user.username });
+    const sessionId = await createDeviceSession(
+      user.id,
+      'android',
+      normalizeDeviceName(req.body.deviceName, 'Android')
+    );
+    const role = getUserRole(user);
     const token = jwt.sign(
-      { username: user.username, id: user.id, authVersion: user.authVersion || 0 },
+      { username: user.username, id: user.id, role, authVersion: user.authVersion || 0, sessionId },
       JWT_SECRET,
       { expiresIn: '30d' }
     );
     activeListeners.set(user.id, { songId: null, isPlaying: false, timestamp: Date.now() });
     evaluateUserAchievements(user.id).catch(() => {});
-    res.json({ token, username: user.username, id: user.id });
+    res.json({ token, username: user.username, id: user.id, sessionId, role });
   });
 
   app.post('/api/password/change', async (req, res) => {
@@ -89,17 +104,24 @@ export default function apiRoutes(app) {
     const users = await readUsers();
     const user = users.find(item => item.username === username);
     if (!user) return res.status(401).json({ error: 'Usuario o contraseña temporal incorrectos' });
+    if (await rejectUnavailableLogin(user, res)) return;
     const result = await changeRequiredPassword(users, user, currentPassword, newPassword, confirmPassword);
     if (result.error) return res.status(result.status).json({ error: result.error });
+    const sessionId = await createDeviceSession(
+      user.id,
+      'android',
+      normalizeDeviceName(req.body.deviceName, 'Android')
+    );
+    const role = getUserRole(user);
     const token = jwt.sign(
-      { username: user.username, id: user.id, authVersion: user.authVersion },
+      { username: user.username, id: user.id, role, authVersion: user.authVersion, sessionId },
       JWT_SECRET,
       { expiresIn: '30d' }
     );
-    res.json({ token, username: user.username, id: user.id });
+    res.json({ token, username: user.username, id: user.id, sessionId, role });
   });
 
-  app.get('/api/verify', authMiddleware, (req, res) => res.json({ valid: true, username: req.user.username, id: req.user.id }));
+  app.get('/api/verify', authMiddleware, (req, res) => res.json({ valid: true, username: req.user.username, id: req.user.id, role: getUserRole(req.user) }));
   app.get('/api/version', authMiddleware, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json(await readVersion());
@@ -491,33 +513,8 @@ export default function apiRoutes(app) {
     }
   });
 
-  // ── Estadísticas personales ──────────────────────────────
-  app.get('/api/stats/me', authMiddleware, async (req, res) => {
-    try {
-      const [listening, daily, mostPlayedSong, mostPlayedPlaylist, mostPlayedArtist, mostPlayedGenre, streak] = await Promise.all([
-        getUserListeningStats(req.user.id),
-        getUserDailyListening(req.user.id, 30),
-        getMostPlayedSong(req.user.id),
-        getMostPlayedPlaylist(req.user.id),
-        getMostPlayedArtist(req.user.id),
-        getMostPlayedGenre(req.user.id),
-        getCurrentStreak(req.user.id),
-      ]);
-
-      res.json({
-        totalListeningSeconds: listening.totalListeningSeconds,
-        totalHours: Math.round((listening.totalListeningSeconds / 3600) * 10) / 10,
-        totalSongsPlayed: listening.totalSongsPlayed,
-        currentStreak: streak,
-        dailyListening: daily,
-        mostPlayedSong,
-        mostPlayedPlaylist,
-        mostPlayedArtist,
-        mostPlayedGenre,
-      });
-    } catch (error) {
-      res.status(500).json({ error: 'Error al obtener estadísticas personales' });
-    }
+  app.get('/api/stats/me', authMiddleware, (_req, res) => {
+    res.status(403).json({ error: 'Las estadísticas personales solo están disponibles en YFitops Wrapped.' });
   });
 
   app.get('/api/status', async (req, res) => {

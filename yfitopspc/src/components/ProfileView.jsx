@@ -5,38 +5,6 @@ import useSettingsStore from '../store/SettingsStore';
 import { useT } from '../i18n';
 import { SERVER_URL, pcDeleteProfileAvatar, pcUploadProfileAvatar } from '../api';
 
-// ── Tarjeta de estadística ───────────────────────────────────
-function StatCard({ icon, label, value, hint }) {
-  return (
-    <div style={styles.statCard}>
-      <span style={styles.statIcon}>{icon}</span>
-      <div style={styles.statBody}>
-        <span style={styles.statValue}>{value}</span>
-        <span style={styles.statLabel}>{label}</span>
-        {hint && <span style={styles.statHint}>{hint}</span>}
-      </div>
-    </div>
-  );
-}
-
-// ── Tarjeta de "más escuchado" (canción / colección) ─────────
-function HighlightCard({ icon, label, title, subtitle, plays, emptyText }) {
-  return (
-    <div style={styles.highlightCard}>
-      <span style={styles.highlightLabel}>{icon} {label}</span>
-      {title ? (
-        <>
-          <span style={styles.highlightTitle}>{title}</span>
-          {subtitle && <span style={styles.highlightSubtitle}>{subtitle}</span>}
-          {typeof plays === 'number' && <span style={styles.highlightPlays}>{plays}</span>}
-        </>
-      ) : (
-        <span style={styles.highlightEmpty}>{emptyText}</span>
-      )}
-    </div>
-  );
-}
-
 // ── Tarjeta de logro (contenido siempre viene del servidor) ──
 function AchievementCard({ icon, title, description, unlocked, progress, threshold, progressLabel }) {
   const pct = threshold > 0 ? Math.min(100, (progress / threshold) * 100) : 0;
@@ -64,26 +32,18 @@ function AchievementCard({ icon, title, description, unlocked, progress, thresho
   );
 }
 
-function fmtSeconds(totalSeconds, t) {
-  if (!totalSeconds) return '0 min';
-  const h = Math.floor(totalSeconds / 3600);
-  const m = Math.floor((totalSeconds % 3600) / 60);
-  return h > 0 ? t('profile.stats.hoursMinutes', h, m) : t('profile.stats.minutesOnly', m);
-}
-
 export default function ProfileView() {
   const {
     username,
     token, profile,
-    achievements, achievementsLoading, stats, statsLoading,
-    fetchAchievements, fetchStats, claimAchievement,
+    achievements, achievementsLoading,
+    fetchAchievements, claimAchievement,
   } = useMusicStore(
     state => ({
       username: state.username,
       token: state.token, profile: state.profile,
       achievements: state.achievements, achievementsLoading: state.achievementsLoading,
-      stats: state.stats, statsLoading: state.statsLoading,
-      fetchAchievements: state.fetchAchievements, fetchStats: state.fetchStats,
+      fetchAchievements: state.fetchAchievements,
       claimAchievement: state.claimAchievement,
     }),
     shallow
@@ -98,11 +58,9 @@ export default function ProfileView() {
   const [statusFilter, setStatusFilter] = useState('all'); // all | unlocked | locked
   const [categoryFilter, setCategoryFilter] = useState('all');
 
-  // Refresca logros/estadísticas cada vez que se entra en la pestaña de
-  // perfil (además de la carga inicial que ya hace el login).
+  // Refresca los logros cada vez que se entra en la pestaña de perfil.
   useEffect(() => {
     fetchAchievements();
-    fetchStats();
   }, []);
 
   // Reintento silencioso del logro "Modo Avión": si el usuario ya tiene
@@ -150,14 +108,6 @@ export default function ProfileView() {
     }));
   };
   const avatarUrl = profile?.avatarUrl ? `${SERVER_URL}${profile.avatarUrl}` : profilePicture;
-
-  // ── Estadísticas: todas reales, calculadas en el servidor a partir del
-  // historial de escucha (nada de valores "Próximamente"). ─────────────
-  const statCards = [
-    { icon: '🎧', label: t('profile.stats.songsPlayed'), value: stats ? stats.totalSongsPlayed : '—' },
-    { icon: '⏱️', label: t('profile.stats.totalTime'), value: stats ? fmtSeconds(stats.totalListeningSeconds, t) : '—' },
-    { icon: '🔥', label: t('profile.stats.streak'), value: stats ? t('profile.stats.streakDays', stats.currentStreak) : '—' },
-  ];
 
   // ── Catálogo de logros: 100% dinámico, viene del servidor tal cual
   // (icono, título, descripción, umbral, progreso actual). Si se crea un
@@ -217,50 +167,6 @@ export default function ProfileView() {
             </div>
             {error && <p style={styles.errorText}>{error}</p>}
           </div>
-        </div>
-      </section>
-
-      {/* ── Estadísticas ── */}
-      <section style={styles.section}>
-        <div style={styles.sectionHead}>
-          <h3 style={styles.sectionTitle}>{t('profile.stats.title')}</h3>
-          <span style={styles.sectionSubtitle}>{t('profile.stats.subtitle')}</span>
-        </div>
-        <div style={styles.statsGrid}>
-          {statCards.map((s, i) => <StatCard key={i} {...s} />)}
-        </div>
-
-        <div style={styles.highlightGrid}>
-          <HighlightCard
-            icon="🎵"
-            label={t('profile.stats.mostPlayedSong')}
-            title={stats?.mostPlayedSong?.title}
-            subtitle={stats?.mostPlayedSong?.artist}
-            plays={stats?.mostPlayedSong ? stats.mostPlayedSong.playCount : null}
-            emptyText={statsLoading ? t('profile.stats.loading') : t('profile.stats.noDataYet')}
-          />
-          <HighlightCard
-            icon="📻"
-            label={t('profile.stats.mostPlayedPlaylist')}
-            title={stats?.mostPlayedPlaylist?.name}
-            subtitle={stats?.mostPlayedPlaylist ? (stats.mostPlayedPlaylist.type === 'folder' ? t('profile.stats.collectionTypeFolder') : t('profile.stats.collectionTypeManual')) : null}
-            plays={stats?.mostPlayedPlaylist ? stats.mostPlayedPlaylist.playCount : null}
-            emptyText={statsLoading ? t('profile.stats.loading') : t('profile.stats.noDataYet')}
-          />
-          <HighlightCard
-            icon="🎤"
-            label={t('profile.stats.mostPlayedArtist')}
-            title={stats?.mostPlayedArtist?.name}
-            plays={stats?.mostPlayedArtist ? stats.mostPlayedArtist.playCount : null}
-            emptyText={statsLoading ? t('profile.stats.loading') : t('profile.stats.noDataYet')}
-          />
-          <HighlightCard
-            icon="🎼"
-            label={t('profile.stats.mostPlayedGenre')}
-            title={stats?.mostPlayedGenre?.name}
-            plays={stats?.mostPlayedGenre ? stats.mostPlayedGenre.playCount : null}
-            emptyText={statsLoading ? t('profile.stats.loading') : t('profile.stats.noDataYet')}
-          />
         </div>
       </section>
 
@@ -369,32 +275,6 @@ const styles = {
     background: 'var(--bg3)', border: '1px solid var(--border-strong)', borderRadius: 10,
     padding: '10px 16px', color: 'var(--text)', fontWeight: 700, fontSize: 13, cursor: 'pointer',
   },
-
-  // Estadísticas
-  statsGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 12 },
-  statCard: {
-    display: 'flex', alignItems: 'center', gap: 12,
-    background: 'var(--bg3)', border: '1px solid var(--border-strong)',
-    borderRadius: 12, padding: '14px 16px',
-  },
-  statIcon: { fontSize: 22, flexShrink: 0 },
-  statBody: { display: 'flex', flexDirection: 'column', minWidth: 0 },
-  statValue: { color: 'var(--text)', fontSize: 20, fontWeight: 800, lineHeight: 1.1 },
-  statLabel: { color: 'var(--text-dim)', fontSize: 11.5, fontWeight: 600, marginTop: 2 },
-  statHint: { color: 'var(--text-faint)', fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 2 },
-
-  // Más escuchado
-  highlightGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, marginTop: 12 },
-  highlightCard: {
-    display: 'flex', flexDirection: 'column', gap: 3,
-    background: 'var(--bg3)', border: '1px solid var(--border-strong)',
-    borderRadius: 12, padding: '14px 16px', position: 'relative',
-  },
-  highlightLabel: { color: 'var(--text-dim)', fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 },
-  highlightTitle: { color: 'var(--text)', fontSize: 15, fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  highlightSubtitle: { color: 'var(--text-dim)', fontSize: 12.5 },
-  highlightPlays: { position: 'absolute', top: 12, right: 14, color: '#1ed760', fontSize: 11, fontWeight: 800 },
-  highlightEmpty: { color: 'var(--text-faint)', fontSize: 13 },
 
   // Logros
   achHeadRow: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' },

@@ -10,7 +10,7 @@ function Cover({ coverUrl, name }) {
     : <span className="home-cover-fallback" aria-label={name}>♫</span>;
 }
 
-export default function HomeView({ navigate, onSelectPlaylist }) {
+export default function HomeView({ onSelectPlaylist }) {
   const { username, songs, recentPlays, playlists, folderPlaylists, favorites, playSong } = useMusicStore(
     state => ({
       username: state.username,
@@ -137,7 +137,6 @@ export default function HomeView({ navigate, onSelectPlaylist }) {
               <h2>{t('home.yourPlaylists')}</h2>
               <p>{t('home.yourPlaylistsHint')}</p>
             </div>
-            <button type="button" onClick={() => navigate('playlists')}>{t('home.showAll')}</button>
           </div>
           <div className="home-card-grid">
             {collections.slice(0, 6).map(({ playlist, type }) => (

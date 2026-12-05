@@ -1,15 +1,19 @@
-const { app, BrowserWindow, ipcMain, session, shell, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, session, shell, clipboard, globalShortcut } = require('electron');
 const https = require('https');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const os = require('os');
 const { once } = require('events');
 const { setNowPlaying, clearPresence } = require('./discordRpc');
 const localData = require('./localData');
 const autostart = require('./autostart');
+const packageMetadata = require('./package.json');
 
 const isDev = !app.isPackaged;
 const updateDownloads = new Map();
+const PLAYBACK_SHORTCUT_ACTIONS = ['playPause', 'next', 'previous', 'volumeUp', 'volumeDown'];
+let activePlaybackShortcuts = {};
 let pendingDeepLink = process.argv.find(argument => argument.startsWith('yfitops://')) || null;
 
 // ── Instancia única ──────────────────────────────────────────
@@ -51,6 +55,106 @@ function flushPendingDeepLink(win) {
   const url = pendingDeepLink;
   pendingDeepLink = null;
   win.webContents.send('deep-link', url);
+}
+
+function validatePlaybackShortcuts(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('La configuración de atajos no es válida');
+  }
+
+  const normalized = {};
+  const used = new Set();
+  for (const action of PLAYBACK_SHORTCUT_ACTIONS) {
+    const shortcut = value[action];
+    if (shortcut === null || shortcut === undefined || shortcut === '') {
+      normalized[action] = null;
+      continue;
+    }
+    if (typeof shortcut !== 'string' || shortcut.length > 80) {
+      throw new TypeError('El atajo no es válido');
+    }
+
+    const parts = shortcut.split('+');
+    const key = parts.pop();
+    const modifiers = parts;
+    const allowedModifiers = new Set(['CommandOrControl', 'Control', 'Command', 'Alt', 'Shift', 'Super']);
+    const allowedKeys = new Set(['Space', 'Left', 'Right', 'Up', 'Down', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789']);
+    if (
+      !key
+      || !allowedKeys.has(key)
+      || modifiers.length === 0
+      || modifiers.some(modifier => !allowedModifiers.has(modifier))
+      || new Set(modifiers).size !== modifiers.length
+      || !modifiers.some(modifier => ['CommandOrControl', 'Control', 'Command', 'Alt', 'Super'].includes(modifier))
+    ) {
+      throw new TypeError('Usa un atajo con modificador y una tecla compatible');
+    }
+
+    const canonical = [...modifiers].sort().join('+') + '+' + key;
+    if (used.has(canonical)) {
+      throw new Error('Dos acciones no pueden compartir el mismo atajo');
+    }
+    used.add(canonical);
+    normalized[action] = shortcut;
+  }
+  return normalized;
+}
+
+function registerPlaybackShortcuts(shortcuts) {
+  const next = validatePlaybackShortcuts(shortcuts);
+  const previous = activePlaybackShortcuts;
+  Object.values(previous).filter(Boolean).forEach(shortcut => globalShortcut.unregister(shortcut));
+  const registered = [];
+
+  try {
+    for (const action of PLAYBACK_SHORTCUT_ACTIONS) {
+      const accelerator = next[action];
+      if (!accelerator) continue;
+      const succeeded = globalShortcut.register(accelerator, () => {
+        const win = BrowserWindow.getAllWindows()[0];
+        if (win && !win.isDestroyed()) win.webContents.send('global-playback-shortcut', action);
+      });
+      if (!succeeded) {
+        const error = new Error(`El atajo ${accelerator} ya está en uso`);
+        error.code = 'SHORTCUT_CONFLICT';
+        throw error;
+      }
+      registered.push(accelerator);
+    }
+  } catch (error) {
+    registered.forEach(shortcut => globalShortcut.unregister(shortcut));
+    const rollbackFailures = [];
+    for (const [action, accelerator] of Object.entries(previous)) {
+      if (!accelerator) continue;
+      const restored = globalShortcut.register(accelerator, () => {
+        const win = BrowserWindow.getAllWindows()[0];
+        if (win && !win.isDestroyed()) win.webContents.send('global-playback-shortcut', action);
+      });
+      if (!restored) rollbackFailures.push(accelerator);
+    }
+    if (rollbackFailures.length) {
+      const rollbackError = new Error(`No se pudieron restaurar los atajos anteriores: ${rollbackFailures.join(', ')}`);
+      rollbackError.cause = error;
+      throw rollbackError;
+    }
+    throw error;
+  }
+
+  activePlaybackShortcuts = next;
+  return { success: true, shortcuts: next };
+}
+
+function getConnectionType() {
+  const interfaces = os.networkInterfaces();
+  const wifiInterface = Object.entries(interfaces).find(([name, addresses]) =>
+    /wi-?fi|wireless|wlan|^wl[a-z0-9]/i.test(name)
+    && (addresses || []).some(address =>
+      (address.family === 'IPv4' || address.family === 4)
+      && !address.internal
+      && !address.address.startsWith('169.254.')
+    )
+  );
+  return wifiInterface ? 'wifi' : 'unknown';
 }
 
 // Icono según plataforma: .ico solo lo renderiza bien Windows,
@@ -152,6 +256,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  globalShortcut.unregisterAll();
   clearPresence();
 });
 
@@ -163,6 +268,20 @@ ipcMain.handle('window-maximize', () => {
 });
 ipcMain.handle('window-close', () => BrowserWindow.getFocusedWindow()?.close());
 ipcMain.handle('get-app-version', () => app.getVersion());
+ipcMain.handle('get-app-build-number', () => packageMetadata.buildNumber || 1);
+ipcMain.handle('get-device-name', () => {
+  if (process.platform === 'win32') {
+    const [major, , build] = os.release().split('.').map(Number);
+    if (major === 10 && build >= 22000) return 'Windows 11';
+    if (major === 10) return 'Windows 10';
+    return `Windows ${os.release()}`;
+  }
+  if (process.platform === 'darwin') return 'macOS';
+  if (process.platform === 'linux') return 'Linux PC';
+  return 'YFitops PC';
+});
+ipcMain.handle('set-global-playback-shortcuts', (_, shortcuts) => registerPlaybackShortcuts(shortcuts));
+ipcMain.handle('get-network-type', () => getConnectionType());
 ipcMain.handle('open-external', (_, url) => shell.openExternal(url));
 ipcMain.handle('clipboard-write-text', (_, text) => {
   if (typeof text !== 'string') throw new TypeError('Clipboard content must be a string');

@@ -19,7 +19,7 @@ export async function pcLogin(username, password) {
   const r = await fetch(`${SERVER_URL}/pc/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, deviceType: 'tv', deviceName: 'Samsung TV' }),
   });
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || 'Credenciales incorrectas');
@@ -34,7 +34,10 @@ export async function pcChangeTemporaryPassword(username, currentPassword, newPa
   const response = await fetch(`${SERVER_URL}/pc/password/change`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, currentPassword, newPassword, confirmPassword }),
+    body: JSON.stringify({
+      username, currentPassword, newPassword, confirmPassword,
+      deviceType: 'tv', deviceName: 'Samsung TV',
+    }),
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'No se pudo cambiar la contraseña');

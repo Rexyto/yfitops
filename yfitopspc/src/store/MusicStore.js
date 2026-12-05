@@ -2,10 +2,10 @@ import { create } from 'zustand';
 import {
   pcFetchSongs, pcFetchFavorites, pcToggleFavorite,
   pcFetchPlaylists, pcFetchFolderPlaylists, pcFetchRecentHistory, pcFetchProfile, pcUpdateSong,
-  pcCreatePlaylist, pcUpdatePlaylist, pcDeletePlaylist, pcSharePlaylist,
+  pcCreatePlaylist, pcUpdatePlaylist, pcDeletePlaylist, pcSharePlaylist, pcCreateSongShare,
   pcAddPlaylistCollaborator, pcCreateCollaboratorInvite, pcRemovePlaylistCollaborator, pcUploadPlaylistCover,
   pcUploadCover, pcFetchListeners, pcHeartbeat, pcFetchPlayback, pcControlPlayback, pcFetchRadioSong, SERVER_URL,
-  pcFetchAchievements, pcFetchStats, pcClaimAchievement, pcReportPlaybackStart,
+  pcFetchAchievements, pcClaimAchievement, pcReportPlaybackStart,
 } from '../api';
 
 function shuffle(arr) {
@@ -158,6 +158,10 @@ async function syncPlayback(getState) {
       await store.playSong(command.song, [command.song], null, { startPositionMs: command.positionMs });
     }
   } catch (error) {
+    if (error.status === 401 && getState().token === token) {
+      getState().logout();
+      return;
+    }
     useMusicStore.setState({ playbackControlError: error.message || 'No se pudo sincronizar la reproducción' });
   }
 }
@@ -225,6 +229,7 @@ async function sendHeartbeatNow(token, songId, isPlaying, elapsedMs = 0) {
 const useMusicStore = create((set, get) => ({
   token: null,
   username: null,
+  role: 'user',
   songs: [],
   favorites: [],
   playlists: [],
@@ -247,11 +252,9 @@ const useMusicStore = create((set, get) => ({
   radioLoading: false,
   radioError: null,
 
-  // ── Logros y estadísticas (datos reales del servidor, nada hardcodeado) ──
+  // ── Logros del usuario ──
   achievements: [],          // catálogo completo con { unlocked, progress, ... } para este usuario
   achievementsLoading: false,
-  stats: null,               // { totalListeningSeconds, totalHours, totalSongsPlayed, currentStreak, dailyListening, mostPlayedSong, mostPlayedPlaylist }
-  statsLoading: false,
   achievementToasts: [],     // cola de logros recién desbloqueados, para mostrar notificaciones
   rateLimitWarning: null,    // aviso amistoso de "vas muy rápido" antes del bloqueo real
 
@@ -259,14 +262,14 @@ const useMusicStore = create((set, get) => ({
   // el servidor pueda contar reproducciones por playlist.
   currentPlaylistContext: null, // { id, type: 'manual' | 'folder', name }
 
-  login: async (token, username) => {
+  login: async (token, username, role = 'user') => {
     console.log('🔑 Iniciando login...', { token: token?.substring(0, 20) + '...', username });
     const cleanToken = typeof token === 'string' ? token.trim() : '';
     if (!cleanToken) {
       console.error('❌ Token vacío recibido');
       throw new Error('Token inválido recibido del servidor');
     }
-    set({ token: cleanToken, username });
+    set({ token: cleanToken, username, role: role === 'superadmin' ? 'superadmin' : 'user' });
     await window.electronAPI?.setSession(cleanToken, username);
     console.log('✅ Token guardado, cargando datos...');
     await get().fetchAll(cleanToken);
@@ -274,10 +277,8 @@ const useMusicStore = create((set, get) => ({
     startHeartbeat(get);
     startPlaybackSync(get);
     startPlaylistRefresh(get);
-    // Logros y estadísticas no son críticos para poder usar la app:
-    // se cargan en paralelo sin bloquear el login.
+    // Los logros no son críticos para poder usar la app: se cargan sin bloquear el login.
     get().fetchAchievements();
-    get().fetchStats();
   },
 
   requestRemotePlaybackControl: async action => {
@@ -311,13 +312,13 @@ const useMusicStore = create((set, get) => ({
     get().stopAudio();
     window.electronAPI?.clearSession();
     set({
-      token: null, username: null,
+      token: null, username: null, role: 'user',
       songs: [], favorites: [], playlists: [], folderPlaylists: [], recentPlays: [], profile: null,
       currentSong: null, isPlaying: false, position: 0, duration: 0,
       remotePlayback: null, playbackControlError: '',
       queue: [], currentPlaylistContext: null,
       isRadioActive: false, radioLoading: false, radioError: null,
-      achievements: [], stats: null, achievementToasts: [], rateLimitWarning: null,
+      achievements: [], achievementToasts: [], rateLimitWarning: null,
     });
   },
 
@@ -353,9 +354,46 @@ const useMusicStore = create((set, get) => ({
   },
 
   updatePlaylist: async (playlistId, updates) => {
-    const playlist = await pcUpdatePlaylist(get().token, playlistId, updates);
+    const previousPlaylist = get().playlists.find(item => String(item.id) === String(playlistId));
+    const playlist = await pcUpdatePlaylist(get().token, playlistId, {
+      ...updates,
+      revision: updates.revision || previousPlaylist?.revision,
+    });
     if (!playlist?.id) throw new Error(playlist?.error || 'No se pudo actualizar la playlist');
     set(state => ({ playlists: state.playlists.map(item => item.id === playlistId ? playlist : item) }));
+
+    const previousSongIds = new Set((previousPlaylist?.songs || []).map(String));
+    const addedSongIds = (playlist.songs || []).map(String).filter(id => !previousSongIds.has(id));
+    if (addedSongIds.length) {
+      const { default: useSettingsStore } = await import('./SettingsStore');
+      const settings = useSettingsStore.getState();
+      const isDownloaded = settings.offlinePlaylists.some(item => String(item.id) === String(playlistId));
+      if (isDownloaded && settings.downloadRules.autoSaveNewTracks) {
+        try {
+          const songsById = new Map(get().songs.map(song => [String(song.id), song]));
+          const songsForPlaylist = (playlist.songs || []).map(id => songsById.get(String(id)));
+          if (songsForPlaylist.some(song => !song)) {
+            throw new Error('No se pudieron cargar todas las canciones de la playlist para guardarlas offline.');
+          }
+          const songsWithUrls = songsForPlaylist.map(song => {
+            const url = `${SERVER_URL}${song.url}`;
+            const markedUrl = url.includes('?') ? `${url}&yfitops_client=pc` : `${url}?yfitops_client=pc`;
+            return { ...song, _fullUrl: markedUrl };
+          });
+          await settings.downloadPlaylist({
+            id: playlist.id,
+            name: playlist.name,
+            type: 'manual',
+            coverColor: playlist.coverColor,
+            coverUrl: playlist.coverUrl,
+            totalDuration: playlist.totalDuration,
+          }, songsWithUrls);
+        } catch (error) {
+          settings.setOfflineDownloadNotice(error.message || 'No se pudieron guardar automáticamente las nuevas canciones.');
+          console.error('[OFFLINE] No se pudieron guardar automáticamente las nuevas canciones:', error);
+        }
+      }
+    }
     return playlist;
   },
 
@@ -365,6 +403,7 @@ const useMusicStore = create((set, get) => ({
   },
 
   sharePlaylist: (playlistId) => pcSharePlaylist(get().token, playlistId),
+  shareSong: (songId) => pcCreateSongShare(get().token, songId),
   createCollaboratorInvite: (playlistId, permission) => pcCreateCollaboratorInvite(get().token, playlistId, permission),
 
   addPlaylistCollaborator: async (playlistId, username, permission) => {
@@ -384,9 +423,12 @@ const useMusicStore = create((set, get) => ({
   },
 
   uploadPlaylistCover: async (playlistId, file) => {
-    const result = await pcUploadPlaylistCover(get().token, playlistId, file);
+    const currentPlaylist = get().playlists.find(item => String(item.id) === String(playlistId));
+    const result = await pcUploadPlaylistCover(get().token, playlistId, file, currentPlaylist?.revision);
     set(state => ({
-      playlists: state.playlists.map(item => item.id === playlistId ? { ...item, coverUrl: result.coverUrl } : item),
+      playlists: state.playlists.map(item => item.id === playlistId
+        ? { ...item, coverUrl: result.coverUrl, revision: result.revision || item.revision }
+        : item),
     }));
     return result;
   },
@@ -408,18 +450,6 @@ const useMusicStore = create((set, get) => ({
       set({ achievements, achievementsLoading: false });
     } catch {
       set({ achievementsLoading: false });
-    }
-  },
-
-  fetchStats: async () => {
-    const { token } = get();
-    if (!token) return;
-    set({ statsLoading: true });
-    try {
-      const stats = await pcFetchStats(token);
-      set({ stats, statsLoading: false });
-    } catch {
-      set({ statsLoading: false });
     }
   },
 
@@ -500,7 +530,11 @@ const useMusicStore = create((set, get) => ({
     // si no, se hace streaming desde el servidor como siempre.
     let localPath = null;
     try { localPath = await window.electronAPI?.getLocalSongPath(song.id); } catch {}
-    _audio = new Audio(localPath || `${SERVER_URL}${song.url}`);
+    const streamingUrl = `${SERVER_URL}${song.url}`;
+    const markedStreamingUrl = streamingUrl.includes('?')
+      ? `${streamingUrl}&yfitops_client=pc`
+      : `${streamingUrl}?yfitops_client=pc`;
+    _audio = new Audio(localPath || markedStreamingUrl);
     _audio.volume = get().volume;
     let startupRecorded = false;
 

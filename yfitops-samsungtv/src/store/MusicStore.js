@@ -100,6 +100,7 @@ async function sendHeartbeatNow(token, songId, isPlaying, elapsedMs = 0) {
 const useMusicStore = create((set, get) => ({
   token: null,
   username: null,
+  role: 'user',
   songs: [],
   favorites: [],
   playlists: [],
@@ -120,12 +121,12 @@ const useMusicStore = create((set, get) => ({
   radioLoading: false,
   radioError: null,
 
-  login: async (token, username) => {
+  login: async (token, username, role = 'user') => {
     const cleanToken = typeof token === 'string' ? token.trim() : '';
     if (!cleanToken) {
       throw new Error('Token inválido recibido del servidor');
     }
-    set({ token: cleanToken, username });
+    set({ token: cleanToken, username, role: role === 'superadmin' ? 'superadmin' : 'user' });
     await window.electronAPI?.setSession(cleanToken, username);
     await get().fetchAll(cleanToken);
     // Arrancar heartbeat al iniciar sesión
@@ -142,7 +143,7 @@ const useMusicStore = create((set, get) => ({
     get().stopAudio();
     window.electronAPI?.clearSession();
     set({
-      token: null, username: null,
+      token: null, username: null, role: 'user',
       songs: [], favorites: [], playlists: [], folderPlaylists: [], recentPlays: [], profile: null,
       currentSong: null, isPlaying: false, position: 0, duration: 0,
       queue: [],
@@ -265,7 +266,11 @@ const useMusicStore = create((set, get) => ({
 
     // La TV siempre está conectada por red: reproducimos siempre en
     // streaming desde el servidor (no hay copia local descargada aquí).
-    _audio = new Audio(`${SERVER_URL}${song.url}`);
+    const streamingUrl = `${SERVER_URL}${song.url}`;
+    const markedStreamingUrl = streamingUrl.includes('?')
+      ? `${streamingUrl}&yfitops_client=tv`
+      : `${streamingUrl}?yfitops_client=tv`;
+    _audio = new Audio(markedStreamingUrl);
     _audio.volume = get().volume;
     let startupRecorded = false;
 

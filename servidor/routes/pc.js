@@ -22,6 +22,10 @@ import { recordPerformanceMetric } from '../lib/performanceMetrics.js';
 import { registerSpotifyRoutes } from '../lib/spotify.js';
 import { registerRadioRoutes } from '../lib/radio.js';
 import { registerPlaybackRoutes, updatePlaybackSession } from '../lib/playbackSessions.js';
+import { createDeviceSession, normalizeDeviceName } from '../lib/deviceSessions.js';
+import { registerSecurityRoutes } from '../lib/securityRoutes.js';
+import { getUserRole, rejectUnavailableLogin } from '../lib/serviceState.js';
+import { registerWrappedUserRoutes } from '../lib/wrappedRoutes.js';
 
 // Busca una canción por id tanto en la biblioteca principal (data.songs)
 // como en las canciones de las playlists de carpeta (dataPl.playlists[].songs).
@@ -39,12 +43,14 @@ function findSongMeta(songId, data, dataPl) {
 }
 
 export default function pcRoutes(app) {
+  registerSecurityRoutes(app, '/pc', pcAuthMiddleware, req => req.pcUser);
   registerSmartPlaylistRoutes(app, '/pc', pcAuthMiddleware, req => req.pcUser);
   registerUserPlaylistRoutes(app, '/pc', pcAuthMiddleware, req => req.pcUser);
   registerUserAccountRoutes(app, '/pc', pcAuthMiddleware, req => req.pcUser);
   registerSpotifyRoutes(app, '/pc', pcAuthMiddleware, req => req.pcUser);
   registerRadioRoutes(app, '/pc', pcAuthMiddleware);
   registerPlaybackRoutes(app, '/pc', pcAuthMiddleware, req => req.pcUser);
+  registerWrappedUserRoutes(app, '/pc', pcAuthMiddleware, req => req.pcUser.id);
   const adminOnly = (_req, res) => res.status(403).json({ error: 'La biblioteca solo se modifica desde el panel de administración' });
   app.post('/pc/folderplaylists/sync', pcAuthMiddleware, adminOnly);
   app.post('/pc/refresh-covers', pcAuthMiddleware, adminOnly);
@@ -65,6 +71,7 @@ export default function pcRoutes(app) {
       if (!verification.valid) {
         return res.status(401).json({ error: 'Credenciales incorrectas' });
       }
+      if (await rejectUnavailableLogin(user, res)) return;
       if (verification.upgradedHash) {
         user.password = verification.upgradedHash;
         await writeUsers(users);
@@ -73,8 +80,18 @@ export default function pcRoutes(app) {
         return res.json({ mustChangePassword: true, username: user.username });
       }
 
+      const deviceType = req.body.deviceType === undefined ? 'pc' : req.body.deviceType;
+      if (!['pc', 'tv'].includes(deviceType)) {
+        return res.status(400).json({ error: "deviceType debe ser 'pc' o 'tv'" });
+      }
+      const sessionId = await createDeviceSession(
+        user.id,
+        deviceType,
+        normalizeDeviceName(req.body.deviceName, deviceType === 'tv' ? 'TV' : 'PC')
+      );
+      const role = getUserRole(user);
       const token = jwt.sign(
-        { username: user.username, id: user.id, authVersion: user.authVersion || 0 },
+        { username: user.username, id: user.id, role, authVersion: user.authVersion || 0, sessionId },
         PC_JWT_SECRET,
         { expiresIn: '30d' }
       );
@@ -82,7 +99,7 @@ export default function pcRoutes(app) {
       activeListeners.set(user.id, { songId: null, isPlaying: false, timestamp: Date.now() });
       evaluateUserAchievements(user.id).catch(() => {});
 
-      res.json({ token, username: user.username, id: user.id });
+      res.json({ token, username: user.username, id: user.id, sessionId, role });
     } catch (error) {
       res.status(500).json({ error: 'Error en el servidor' });
     }
@@ -96,21 +113,32 @@ export default function pcRoutes(app) {
     const users = await readUsers();
     const user = users.find(item => item.username === username);
     if (!user) return res.status(401).json({ error: 'Usuario o contraseña temporal incorrectos' });
+    const deviceType = req.body.deviceType === undefined ? 'pc' : req.body.deviceType;
+    if (!['pc', 'tv'].includes(deviceType)) {
+      return res.status(400).json({ error: "deviceType debe ser 'pc' o 'tv'" });
+    }
+    if (await rejectUnavailableLogin(user, res)) return;
     const result = await changeRequiredPassword(users, user, currentPassword, newPassword, confirmPassword);
     if (result.error) return res.status(result.status).json({ error: result.error });
+    const sessionId = await createDeviceSession(
+      user.id,
+      deviceType,
+      normalizeDeviceName(req.body.deviceName, deviceType === 'tv' ? 'TV' : 'PC')
+    );
+    const role = getUserRole(user);
     const token = jwt.sign(
-      { username: user.username, id: user.id, authVersion: user.authVersion },
+      { username: user.username, id: user.id, role, authVersion: user.authVersion, sessionId },
       PC_JWT_SECRET,
       { expiresIn: '30d' }
     );
-    res.json({ token, username: user.username, id: user.id });
+    res.json({ token, username: user.username, id: user.id, sessionId, role });
   });
 
   /**
    * VERIFICACIÓN - Verifica que el token sea válido
    */
   app.get('/pc/verify', pcAuthMiddleware, (req, res) => {
-    res.json({ valid: true, username: req.pcUser.username, id: req.pcUser.id });
+    res.json({ valid: true, username: req.pcUser.username, id: req.pcUser.id, role: getUserRole(req.pcUser) });
   });
 
   app.post('/pc/performance', pcAuthMiddleware, async (req, res) => {
@@ -134,8 +162,13 @@ export default function pcRoutes(app) {
    */
   app.get('/pc/version', pcAuthMiddleware, async (req, res) => {
     try {
-      const version = await readVersion();
-      res.json(version.pc || { version: '1.0.0', exeUrl: '' });
+      const release = await readVersion();
+      const version = { ...(release.pc || { version: '1.0.0', exeUrl: '' }) };
+      if (req.query.buildNumber === undefined && version.legacyVersion) {
+        version.version = version.legacyVersion;
+      }
+      delete version.legacyVersion;
+      res.json(version);
     } catch (error) {
       res.status(500).json({ error: 'Error al leer versión' });
     }
@@ -499,34 +532,7 @@ export default function pcRoutes(app) {
     }
   });
 
-  /**
-   * ESTADÍSTICAS PERSONALES
-   */
-  app.get('/pc/stats/me', pcAuthMiddleware, async (req, res) => {
-    try {
-      const [listening, daily, mostPlayedSong, mostPlayedPlaylist, mostPlayedArtist, mostPlayedGenre, streak] = await Promise.all([
-        getUserListeningStats(req.pcUser.id),
-        getUserDailyListening(req.pcUser.id, 30),
-        getMostPlayedSong(req.pcUser.id),
-        getMostPlayedPlaylist(req.pcUser.id),
-        getMostPlayedArtist(req.pcUser.id),
-        getMostPlayedGenre(req.pcUser.id),
-        getCurrentStreak(req.pcUser.id),
-      ]);
-
-      res.json({
-        totalListeningSeconds: listening.totalListeningSeconds,
-        totalHours: Math.round((listening.totalListeningSeconds / 3600) * 10) / 10,
-        totalSongsPlayed: listening.totalSongsPlayed,
-        currentStreak: streak,
-        dailyListening: daily,
-        mostPlayedSong,
-        mostPlayedPlaylist,
-        mostPlayedArtist,
-        mostPlayedGenre,
-      });
-    } catch (error) {
-      res.status(500).json({ error: 'Error al obtener estadísticas personales' });
-    }
+  app.get('/pc/stats/me', pcAuthMiddleware, (_req, res) => {
+    res.status(403).json({ error: 'Las estadísticas personales solo están disponibles en YFitops Wrapped.' });
   });
 }

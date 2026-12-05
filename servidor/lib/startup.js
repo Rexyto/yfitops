@@ -235,6 +235,7 @@ export function scanSongsOnStartup() {
         preserveFolders,
         onProgress: progress => updateSongScanProgress(progress.phase, progress.processed, progress.total),
       });
+      let totalSongs;
       const files = await fs.readdir(CANCIONES_DIR);
       const audioFiles = new Set(files.filter(f => AUDIO_EXTS.includes(path.extname(f).toLowerCase())));
       const data = await readData({ throwOnError: true });
@@ -285,7 +286,7 @@ export function scanSongsOnStartup() {
         throw new Error(`El catálogo quedó incompleto: faltan ${missingFilenames.length} de ${audioFiles.size} archivos de audio`);
       }
 
-      const totalSongs = audioFiles.size;
+      totalSongs = audioFiles.size;
       console.log(`[STARTUP] +${addedSongs.length} -${removed} = ${totalSongs} canciones`);
       songScanStatus = {
         status: 'complete',

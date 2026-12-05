@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useState } from 'react';
 import {
-  View, Text, StyleSheet, TouchableOpacity, ScrollView, Image, Alert, Linking, TextInput, BackHandler, ActivityIndicator, Platform, Share,
+  View, Text, StyleSheet, TouchableOpacity, ScrollView, Image, Alert, Linking, TextInput, BackHandler, ActivityIndicator, Platform, Share, Switch,
 } from 'react-native';
 import Constants from 'expo-constants';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -11,6 +11,7 @@ import { useSettings } from '../context/SettingsContext';
 import { useTheme, THEMES } from '../theme';
 import { useT } from '../i18n';
 import { resolveMediaUrl } from '../utils/mediaUrl';
+import QrSecurityScreen from './QrSecurityScreen';
 
 const PUBLIC_WEB_URL = 'https://yfitops.duckdns.org';
 
@@ -44,15 +45,23 @@ function DownloadableRow({ playlist, allSongs, isOnline, SERVER_URL, styles, col
   const handleDownload = async () => {
     try {
       const selectedSongs = resolveSongsForPlaylist(playlist, allSongs);
-      const resolved = selectedSongs.map(s => ({ ...s, _fullUrl: `${SERVER_URL}${s.url}` }));
+      const resolved = selectedSongs.map(s => {
+        const url = resolveMediaUrl(SERVER_URL, s.url);
+        return { ...s, _fullUrl: url };
+      });
       if (resolved.length === 0) return;
       await downloadPlaylist(
         { id: playlist.id, name: playlist.name, type: 'manual', coverColor: playlist.coverColor, coverUrl: playlist.coverUrl, totalDuration: playlist.totalDuration },
         resolved,
       );
       claimAchievement('offline_first');
-    } catch {
-      Alert.alert(t('login.errorTitle'), t('settings.downloads.error'));
+    } catch (error) {
+      Alert.alert(
+        t('login.errorTitle'),
+        error?.message === 'wifi-required'
+          ? t('settings.downloads.wifiRequired')
+          : t('settings.downloads.error'),
+      );
     }
   };
 
@@ -143,16 +152,15 @@ function StorageGlyph({ styles }) {
   );
 }
 
-export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = true }) {
+export default function SettingsScreen({ onLogout, onCheckUpdates, availableUpdate, isActive = true, wrappedAvailable = false, onOpenWrapped }) {
   const { playlists, songs, SERVER_URL, profile, token, loadPlaylists, uploadProfileAvatar, deleteProfileAvatar } = useContext(MusicContext);
   const {
     profilePicture, uploadProfilePicture, removeProfilePicture,
     language, setLanguage, isOnline, offlinePlaylists, downloadedSongIds,
     cacheBytes, cacheSizeLabel, clearCache, removeOfflinePlaylist,
+    downloadRules, setDownloadRules, isWifi,
   } = useSettings();
-  const {
-    achievements, achievementsLoading, stats, statsLoading,
-  } = useContext(MusicContext);
+  const { achievements, achievementsLoading } = useContext(MusicContext);
   const { theme, setTheme, colors } = useTheme();
   const t = useT();
   const styles = makeStyles(colors);
@@ -160,9 +168,13 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
 
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
+  const [failedProfileAvatarUris, setFailedProfileAvatarUris] = useState([]);
   const [clearing, setClearing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [achSearch, setAchSearch] = useState('');
+  const profileAvatarUris = [resolveMediaUrl(SERVER_URL, profile?.avatarUrl), profilePicture]
+    .filter((uri, index, urls) => uri && urls.indexOf(uri) === index && !failedProfileAvatarUris.includes(uri));
+  const profileAvatar = profileAvatarUris[0] || null;
   const [achStatusFilter, setAchStatusFilter] = useState('all'); // all | unlocked | locked
   const [achCategoryFilter, setAchCategoryFilter] = useState('all');
   const [activeSection, setActiveSection] = useState('profile');
@@ -172,10 +184,16 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
   const [spotifyImportResult, setSpotifyImportResult] = useState(null);
   const [spotifyBusy, setSpotifyBusy] = useState(false);
   const [spotifyError, setSpotifyError] = useState('');
-  const [profilePrivacy, setProfilePrivacy] = useState({ bio: '', isPublic: false, shareStats: false });
+  const [profilePrivacy, setProfilePrivacy] = useState({ bio: '', isPublic: false });
   const [privacyBusy, setPrivacyBusy] = useState(false);
   const [privacyError, setPrivacyError] = useState('');
+  const [maxSongsInput, setMaxSongsInput] = useState('');
   const profilePrivacyLoadedRef = React.useRef(false);
+
+  useEffect(() => {
+    const maxSongs = downloadRules?.maxSongsPerPlaylist;
+    setMaxSongsInput(maxSongs == null ? '' : String(maxSongs));
+  }, [downloadRules?.maxSongsPerPlaylist]);
 
   React.useEffect(() => {
     if (!isActive || !['profile', 'privacy'].includes(activeSection) || profilePrivacyLoadedRef.current) return undefined;
@@ -183,7 +201,6 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
       setProfilePrivacy({
         bio: profile.bio || '',
         isPublic: Boolean(profile.isPublic),
-        shareStats: Boolean(profile.shareStats),
       });
       profilePrivacyLoadedRef.current = true;
       return undefined;
@@ -201,7 +218,6 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
           setProfilePrivacy({
             bio: result.bio || '',
             isPublic: Boolean(result.isPublic),
-            shareStats: Boolean(result.shareStats),
           });
           profilePrivacyLoadedRef.current = true;
         }
@@ -396,20 +412,6 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
   const totalOfflineCount = visibleOfflinePlaylists.length;
   const appVersion = Constants.expoConfig?.version || '—';
 
-  // ── Estadísticas: reales, calculadas por el servidor a partir del
-  // historial de escucha (nada de valores de relleno). ─────────────
-  const fmtSeconds = (totalSeconds) => {
-    if (!totalSeconds) return '0 min';
-    const h = Math.floor(totalSeconds / 3600);
-    const m = Math.floor((totalSeconds % 3600) / 60);
-    return h > 0 ? t('settings.stats.hoursMinutes', h, m) : t('settings.stats.minutesOnly', m);
-  };
-  const statCards = [
-    { icon: '🎧', label: t('settings.stats.songsPlayed'), value: stats ? stats.totalSongsPlayed : '—' },
-    { icon: '⏱️', label: t('settings.stats.totalTime'), value: stats ? fmtSeconds(stats.totalListeningSeconds) : '—' },
-    { icon: '🔥', label: t('settings.stats.streak'), value: stats ? t('settings.stats.streakDays', stats.currentStreak) : '—' },
-  ];
-
   // ── Catálogo de logros: 100% dinámico, viene del servidor tal cual
   // (icono, título, descripción, umbral, progreso actual). Si se crea un
   // logro nuevo desde el panel web, aparece aquí solo con recargar. ────
@@ -429,6 +431,7 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
       title: t('settings.group.account'),
       items: [
         { id: 'privacy', icon: '🔒', label: t('settings.index.privacy'), hint: t('settings.index.privacyHint') },
+        { id: 'security', icon: '🛡️', label: t('settings.index.security'), hint: t('settings.index.securityHint') },
         { id: 'spotify', icon: 'spotify', label: t('settings.index.spotify'), hint: t('settings.index.spotifyHint') },
         { id: 'achievements', icon: '🏆', label: t('settings.index.achievements'), hint: t('settings.index.achievementsHint') },
       ],
@@ -445,6 +448,7 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
       id: 'about',
       title: t('settings.group.about'),
       items: [
+        ...(wrappedAvailable ? [{ id: 'wrapped', icon: '🎞️', label: t('wrapped.title'), hint: t('wrapped.settingsHint') }] : []),
         { id: 'credits', icon: '✨', label: t('settings.index.credits'), hint: t('settings.index.creditsHint') },
       ],
     },
@@ -503,7 +507,7 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
                   <TouchableOpacity
                     key={item.id}
                     style={[styles.menuItem, index === group.items.length - 1 && styles.menuItemLast]}
-                    onPress={() => setActiveSection(item.id)}
+                    onPress={() => item.id === 'wrapped' ? onOpenWrapped?.() : setActiveSection(item.id)}
                     activeOpacity={0.65}
                     accessibilityRole="button"
                   >
@@ -538,7 +542,7 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
               <Text style={styles.appInfoVersion}>v{appVersion}</Text>
             </View>
           </View>
-          {Platform.OS === 'android' && (
+          {Platform.OS === 'android' && onCheckUpdates && (
             <TouchableOpacity
               style={[styles.updateCheckButton, (!isOnline || checkingUpdates) && styles.updateCheckButtonDisabled]}
               onPress={handleCheckUpdates}
@@ -548,11 +552,17 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
             >
               {checkingUpdates && <ActivityIndicator size="small" color="#000" />}
               <Text style={styles.updateCheckButtonText}>
-                {checkingUpdates ? t('app.updateChecking') : t('settings.checkUpdates')}
+                {checkingUpdates
+                  ? t('app.updateChecking')
+                  : availableUpdate
+                    ? t('settings.updateAvailable', availableUpdate.version)
+                    : t('settings.checkUpdates')}
               </Text>
             </TouchableOpacity>
           )}
         </ScrollView>
+      ) : activeSection === 'security' ? (
+        <QrSecurityScreen serverUrl={SERVER_URL} token={token} />
       ) : (
       <ScrollView key={activeSection} style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 32 }} showsVerticalScrollIndicator={false}>
         {/* Perfil y resumen de escucha */}
@@ -560,8 +570,12 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
           <Section c={colors} styles={styles}>
             <View style={styles.profileRow}>
               <View style={styles.avatarWrap}>
-                {(profile?.avatarUrl || profilePicture)
-                  ? <Image source={{ uri: profile?.avatarUrl ? `${SERVER_URL}${profile.avatarUrl}` : profilePicture }} style={styles.avatarImg} />
+                {profileAvatar
+                  ? <Image
+                      source={{ uri: profileAvatar }}
+                      style={styles.avatarImg}
+                      onError={() => setFailedProfileAvatarUris(current => current.includes(profileAvatar) ? current : [...current, profileAvatar])}
+                    />
                   : <View style={styles.avatarEmpty}><Text style={{ fontSize: 28 }}>👤</Text></View>
                 }
               </View>
@@ -599,67 +613,6 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
             </TouchableOpacity>
           </Section>
 
-          <Section c={colors} styles={styles} title={t('settings.stats.title')} subtitle={t('settings.stats.subtitle')}>
-            <View style={styles.statsGrid}>
-              {statCards.map((s, i) => (
-                <View key={i} style={styles.statCard}>
-                  <Text style={styles.statIcon}>{s.icon}</Text>
-                  <Text style={styles.statValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{s.value}</Text>
-                  <Text style={styles.statLabel} numberOfLines={2}>{s.label}</Text>
-                </View>
-              ))}
-            </View>
-            <View style={styles.highlightGrid}>
-              <View style={styles.highlightCard}>
-                <Text style={styles.highlightLabel}>🎵 {t('settings.stats.mostPlayedSong')}</Text>
-                {stats?.mostPlayedSong ? (
-                  <>
-                    <Text style={styles.highlightTitle} numberOfLines={1}>{stats.mostPlayedSong.title}</Text>
-                    <Text style={styles.highlightSubtitle} numberOfLines={1}>{stats.mostPlayedSong.artist}</Text>
-                    <Text style={styles.highlightPlays}>{stats.mostPlayedSong.playCount}</Text>
-                  </>
-                ) : (
-                  <Text style={styles.highlightEmpty}>{statsLoading ? t('settings.stats.loading') : t('settings.stats.noDataYet')}</Text>
-                )}
-              </View>
-              <View style={styles.highlightCard}>
-                <Text style={styles.highlightLabel}>📻 {t('settings.stats.mostPlayedPlaylist')}</Text>
-                {stats?.mostPlayedPlaylist ? (
-                  <>
-                    <Text style={styles.highlightTitle} numberOfLines={1}>{stats.mostPlayedPlaylist.name}</Text>
-                    <Text style={styles.highlightSubtitle} numberOfLines={1}>
-                      {stats.mostPlayedPlaylist.type === 'folder' ? t('settings.stats.collectionTypeFolder') : t('settings.stats.collectionTypeManual')}
-                    </Text>
-                    <Text style={styles.highlightPlays}>{stats.mostPlayedPlaylist.playCount}</Text>
-                  </>
-                ) : (
-                  <Text style={styles.highlightEmpty}>{statsLoading ? t('settings.stats.loading') : t('settings.stats.noDataYet')}</Text>
-                )}
-              </View>
-              <View style={styles.highlightCard}>
-                <Text style={styles.highlightLabel}>🎤 {t('settings.stats.mostPlayedArtist')}</Text>
-                {stats?.mostPlayedArtist ? (
-                  <>
-                    <Text style={styles.highlightTitle} numberOfLines={1}>{stats.mostPlayedArtist.name}</Text>
-                    <Text style={styles.highlightPlays}>{stats.mostPlayedArtist.playCount}</Text>
-                  </>
-                ) : (
-                  <Text style={styles.highlightEmpty}>{statsLoading ? t('settings.stats.loading') : t('settings.stats.noDataYet')}</Text>
-                )}
-              </View>
-              <View style={styles.highlightCard}>
-                <Text style={styles.highlightLabel}>🎼 {t('settings.stats.mostPlayedGenre')}</Text>
-                {stats?.mostPlayedGenre ? (
-                  <>
-                    <Text style={styles.highlightTitle} numberOfLines={1}>{stats.mostPlayedGenre.name}</Text>
-                    <Text style={styles.highlightPlays}>{stats.mostPlayedGenre.playCount}</Text>
-                  </>
-                ) : (
-                  <Text style={styles.highlightEmpty}>{statsLoading ? t('settings.stats.loading') : t('settings.stats.noDataYet')}</Text>
-                )}
-              </View>
-            </View>
-          </Section>
         </>}
 
         {activeSection === 'privacy' && <Section
@@ -673,23 +626,12 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
             onPress={() => setProfilePrivacy(current => ({
               ...current,
               isPublic: !current.isPublic,
-              shareStats: current.isPublic ? false : current.shareStats,
             }))}
             accessibilityRole="switch"
             accessibilityState={{ checked: profilePrivacy.isPublic }}
           >
             <Icon name={profilePrivacy.isPublic ? 'eye-outline' : 'lock-closed-outline'} size={19} color={profilePrivacy.isPublic ? '#1ed760' : colors.textDim} />
             <Text style={styles.toggleLabel}>{profilePrivacy.isPublic ? t('settings.privacy.public') : t('settings.privacy.private')}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.privacyToggle, !profilePrivacy.isPublic && styles.privacyToggleDisabled]}
-            onPress={() => setProfilePrivacy(current => ({ ...current, shareStats: !current.shareStats }))}
-            disabled={!profilePrivacy.isPublic}
-            accessibilityRole="switch"
-            accessibilityState={{ checked: profilePrivacy.shareStats, disabled: !profilePrivacy.isPublic }}
-          >
-            <Icon name={profilePrivacy.shareStats ? 'checkmark-circle' : 'information-circle-outline'} size={19} color={profilePrivacy.shareStats ? '#1ed760' : colors.textDim} />
-            <Text style={styles.toggleLabel}>{t('settings.privacy.shareStats')}</Text>
           </TouchableOpacity>
           {!!privacyError && <Text style={styles.errorText}>{privacyError}</Text>}
           <View style={styles.spotifyActions}>
@@ -914,6 +856,62 @@ export default function SettingsScreen({ onLogout, onCheckUpdates, isActive = tr
 
         {/* Descargas offline */}
         {activeSection === 'downloads' && <Section c={colors} styles={styles} title={t('settings.downloads.title')} subtitle={t('settings.downloads.subtitle')}>
+          <View style={styles.downloadRules}>
+            <Text style={styles.downloadGroupTitle}>{t('settings.downloads.rulesTitle')}</Text>
+            <View style={styles.downloadRuleRow}>
+              <View style={styles.downloadRuleCopy}>
+                <Text style={styles.toggleLabel}>{t('settings.downloads.wifiOnly')}</Text>
+                <Text style={styles.toggleHint}>
+                  {t('settings.downloads.wifiOnlyHint', isWifi ? t('settings.downloads.wifiConnected') : t('settings.downloads.wifiNotConnected'))}
+                </Text>
+              </View>
+              <Switch
+                value={!!downloadRules?.wifiOnly}
+                onValueChange={value => setDownloadRules?.({ ...downloadRules, wifiOnly: value })}
+                disabled={!setDownloadRules}
+                trackColor={{ false: colors.borderStrong, true: '#1ed76088' }}
+                thumbColor={downloadRules?.wifiOnly ? '#1ed760' : colors.textDim}
+                accessibilityRole="switch"
+                accessibilityLabel={t('settings.downloads.wifiOnly')}
+              />
+            </View>
+            <View style={styles.downloadRuleRow}>
+              <View style={styles.downloadRuleCopy}>
+                <Text style={styles.toggleLabel}>{t('settings.downloads.maxPlaylistSongs')}</Text>
+                <Text style={styles.toggleHint}>{t('settings.downloads.maxPlaylistSongsHint')}</Text>
+              </View>
+              <TextInput
+                style={styles.downloadRuleInput}
+                value={maxSongsInput}
+                onChangeText={value => {
+                  setMaxSongsInput(value.replace(/[^\d]/g, ''));
+                }}
+                onEndEditing={() => {
+                  const parsed = Number.parseInt(maxSongsInput, 10);
+                  if (Number.isFinite(parsed) && parsed > 0) setDownloadRules?.({ ...downloadRules, maxSongsPerPlaylist: parsed });
+                  else setMaxSongsInput(downloadRules?.maxSongsPerPlaylist == null ? '' : String(downloadRules.maxSongsPerPlaylist));
+                }}
+                keyboardType="number-pad"
+                editable={!!setDownloadRules}
+                accessibilityLabel={t('settings.downloads.maxPlaylistSongs')}
+              />
+            </View>
+            <View style={styles.downloadRuleRow}>
+              <View style={styles.downloadRuleCopy}>
+                <Text style={styles.toggleLabel}>{t('settings.downloads.autoSaveAddedTracks')}</Text>
+                <Text style={styles.toggleHint}>{t('settings.downloads.autoSaveAddedTracksHint')}</Text>
+              </View>
+              <Switch
+                value={!!downloadRules?.autoSaveNewTracks}
+                onValueChange={value => setDownloadRules?.({ ...downloadRules, autoSaveNewTracks: value })}
+                disabled={!setDownloadRules}
+                trackColor={{ false: colors.borderStrong, true: '#1ed76088' }}
+                thumbColor={downloadRules?.autoSaveNewTracks ? '#1ed760' : colors.textDim}
+                accessibilityRole="switch"
+                accessibilityLabel={t('settings.downloads.autoSaveAddedTracks')}
+              />
+            </View>
+          </View>
           <View style={styles.downloadStorageCard}>
             <View style={styles.downloadStorageHeader}>
               <StorageGlyph styles={styles} />
@@ -1034,7 +1032,7 @@ const makeStyles = (c) => StyleSheet.create({
   menuCopy: { flex: 1, minWidth: 0, paddingVertical: 10 },
   menuLabel: { color: c.text, fontSize: 15, fontWeight: '600' },
   menuHint: { color: c.textDim, fontSize: 11, marginTop: 3 },
-  appInfo: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 20, marginBottom: 8 },
+  appInfo: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start', gap: 10, marginTop: 20, marginBottom: 8 },
   appLogo: { width: 64, height: 42, borderRadius: 8, backgroundColor: '#080b18' },
   appInfoName: { color: c.textSecondary, fontSize: 13, fontWeight: '700' },
   appInfoVersion: { color: c.textDim, fontSize: 11, marginTop: 2 },
@@ -1094,6 +1092,10 @@ const makeStyles = (c) => StyleSheet.create({
   emptyHint: { color: c.textDim, fontSize: 13 },
   downloadGroupTitle: { color: c.textDim, fontSize: 11, fontWeight: '800', letterSpacing: 1, textTransform: 'uppercase', marginTop: 8, marginBottom: 2 },
   downloadEmpty: { alignItems: 'center', gap: 10, paddingVertical: 28 },
+  downloadRules: { gap: 12, padding: 14, backgroundColor: c.bg2, borderWidth: 1, borderColor: c.borderStrong, borderRadius: 16 },
+  downloadRuleRow: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12, borderTopWidth: 1, borderTopColor: c.border, paddingTop: 10 },
+  downloadRuleCopy: { flex: 1, gap: 3 },
+  downloadRuleInput: { width: 76, height: 42, borderWidth: 1, borderColor: c.borderStrong, borderRadius: 9, backgroundColor: c.bg3, color: c.text, textAlign: 'center', fontWeight: '700' },
   downloadStorageCard: { backgroundColor: c.bg2, borderWidth: 1, borderColor: c.borderStrong, borderRadius: 16, padding: 15, gap: 14 },
   downloadStorageHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   downloadStorageIcon: { width: 46, height: 46, borderRadius: 23, backgroundColor: '#1ed76012', borderWidth: 1, borderColor: '#1ed76030', alignItems: 'center', justifyContent: 'center' },

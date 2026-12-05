@@ -43,7 +43,7 @@ export default function PlayerBar() {
   const {
     currentSong, isPlaying, position, duration,
     pauseSong, resumeSong, playNext, playPrevious,
-    volume, setVolume, queue, remotePlayback, playbackControlError, requestRemotePlaybackControl, transferPlaybackHere,
+    volume, setVolume, queue, remotePlayback, requestRemotePlaybackControl, transferPlaybackHere,
   } = useMusicStore();
   const [modalOpen, setModalOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -64,7 +64,7 @@ export default function PlayerBar() {
         onPrevious={() => requestControl('previous')}
         onNext={() => requestControl('next')}
         onTransfer={() => requestControl('transfer')}
-        error={controlError || playbackControlError}
+        error={controlError}
         t={t}
       />
     );

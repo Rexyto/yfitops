@@ -12,10 +12,23 @@ import { renameFileExactly } from './songFilename.js';
 import { cleanupUnusedSongCovers, coverUrlForCleanup, songCoverUrls } from './coverFiles.js';
 import { removeSongPlaylistReferences } from './songPlaylistReferences.js';
 import { findOrDownloadCover } from './covers.js';
+import {
+  deleteWrappedPrecompilations,
+  getWrappedReleaseSchedule,
+  getWrappedVideoSnapshot,
+  saveWrappedPrecompilation,
+} from './wrapped.js';
+import {
+  clearWrappedRenderStatus,
+  getWrappedRenderStatus,
+  precompileWrappedVideo,
+  removeUnusedPrecompiledWrappedVideo,
+} from './wrappedRoutes.js';
 
-const TASK_TYPES = new Set(['library-sync', 'folder-playlist-sync', 'artwork-refresh', 'missing-cover-fill']);
+const TASK_TYPES = new Set(['library-sync', 'folder-playlist-sync', 'artwork-refresh', 'missing-cover-fill', 'wrapped-precompile-all']);
 const CONTROLLABLE_TASK_TYPES = new Set(['mp3-rename-import', 'missing-cover-fill']);
 let taskQueue = Promise.resolve();
+let wrappedTaskQueue = Promise.resolve();
 const taskControls = new Map();
 
 function normalizeTask(row) {
@@ -1063,6 +1076,222 @@ async function processMp3RenameImport(id, importData) {
   };
 }
 
+async function processWrappedPrecompileAll(id, { year, trigger }) {
+  const schedule = await getWrappedReleaseSchedule(year);
+  if (!schedule.releaseAt) throw new Error(`Programa primero la fecha de publicación de Wrapped ${year}.`);
+  if (schedule.expired || Date.parse(schedule.expiresAt) <= Date.now()) {
+    throw new Error(`Wrapped ${year} ya ha caducado.`);
+  }
+
+  const connection = await getConnection();
+  const [users] = await connection.execute(
+    `SELECT candidates.user_id AS id, users.username
+     FROM (
+       SELECT user_id FROM user_yearly_listening_stats
+       WHERE year = ? AND (total_listening_seconds > 0 OR total_songs_played > 0)
+       UNION
+       SELECT user_id FROM user_yearly_song_plays WHERE year = ? AND play_count > 0
+       UNION
+       SELECT user_id FROM wrapped_recaps
+       WHERE year = ?
+         AND (
+           CAST(JSON_UNQUOTE(JSON_EXTRACT(snapshot_json, '$.totalListeningSeconds')) AS UNSIGNED) > 0
+           OR CAST(JSON_UNQUOTE(JSON_EXTRACT(snapshot_json, '$.totalSongsPlayed')) AS UNSIGNED) > 0
+           OR CAST(JSON_UNQUOTE(JSON_EXTRACT(snapshot_json, '$.songRanking[0].playCount')) AS UNSIGNED) > 0
+         )
+     ) AS candidates
+     INNER JOIN users ON users.id = candidates.user_id
+     ORDER BY users.username ASC`,
+    [year, year, year]
+  );
+  const total = users.length;
+  const taskStartedAt = Date.now();
+  let processed = 0;
+  let generated = 0;
+  let reused = 0;
+  let skipped = 0;
+  let failed = 0;
+  const errors = [];
+
+  console.info(`[WRAPPED] Precompilación ${year} iniciada (${trigger}): ${total} cuenta(s) con actividad anual.`);
+  await updateTask(id, {
+    state: 'running',
+    current: 0,
+    total,
+    details: {
+      year,
+      trigger,
+      phase: 'preparing',
+      message: total ? `Preparando ${total} cuentas.` : 'No hay cuentas con datos para este año.',
+      generated,
+      reused,
+      skipped,
+      failed,
+      errors,
+    },
+  });
+
+  for (const user of users) {
+    const accountIndex = processed + 1;
+    const accountStartedAt = Date.now();
+    const persistProgress = async (phase, message, renderStatus = null) => {
+      const details = {
+        year,
+        trigger,
+        phase,
+        message,
+        currentUsername: user.username,
+        currentAccountIndex: accountIndex,
+        currentAccountTotal: total,
+        currentAccountElapsedSeconds: Math.floor((Date.now() - accountStartedAt) / 1000),
+        currentRenderPhase: renderStatus?.phase || null,
+        currentRenderProgress: renderStatus?.progress || 0,
+        generated,
+        reused,
+        skipped,
+        failed,
+        errors,
+      };
+      try {
+        await updateTask(id, { current: processed, total, details });
+      } catch (error) {
+        console.error(`[WRAPPED] No se pudo guardar el progreso de ${year} para ${user.username}:`, error.message);
+      }
+    };
+
+    try {
+      console.info(`[WRAPPED] ${year} ${accountIndex}/${total} (${user.username}): recopilando datos.`);
+      await persistProgress('collecting', `Recopilando los datos anuales de ${user.username}.`);
+      const snapshot = await getWrappedVideoSnapshot(user.id, year);
+      if (!snapshot) {
+        skipped += 1;
+        console.info(`[WRAPPED] ${year} ${accountIndex}/${total} (${user.username}): omitida, sin actividad anual.`);
+      } else {
+        const accessKey = `precompile:${id}:${user.id}`;
+        let renderOutcome = null;
+        console.info(`[WRAPPED] ${year} ${accountIndex}/${total} (${user.username}): iniciando render.`);
+        await persistProgress('rendering', `Iniciando el render de ${user.username}.`, { phase: 'queued', progress: 0 });
+        const renderPromise = precompileWrappedVideo(snapshot, schedule.expiresAt, accessKey).then(
+          result => ({ result }),
+          error => ({ error }),
+        );
+        renderPromise.then(outcome => { renderOutcome = outcome; });
+
+        let lastLoggedPhase = '';
+        let lastLoggedProgress = -1;
+        let lastLoggedAt = Date.now();
+        try {
+          while (!renderOutcome) {
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            if (renderOutcome) break;
+            const renderStatus = getWrappedRenderStatus(accessKey);
+            await persistProgress(
+              renderStatus.phase === 'ready' ? 'saving' : 'rendering',
+              `${user.username}: ${renderStatus.phase} (${renderStatus.progress}%).`,
+              renderStatus,
+            );
+            const now = Date.now();
+            if (
+              renderStatus.phase !== lastLoggedPhase
+              || renderStatus.progress >= lastLoggedProgress + 5
+              || now - lastLoggedAt >= 10_000
+            ) {
+              const elapsedSeconds = Math.floor((now - accountStartedAt) / 1000);
+              console.info(`[WRAPPED] ${year} ${accountIndex}/${total} (${user.username}): ${renderStatus.phase} ${renderStatus.progress}% · ${elapsedSeconds}s.`);
+              lastLoggedPhase = renderStatus.phase;
+              lastLoggedProgress = renderStatus.progress;
+              lastLoggedAt = now;
+            }
+          }
+        } finally {
+          clearWrappedRenderStatus(accessKey);
+        }
+        if (renderOutcome.error) throw renderOutcome.error;
+        const result = renderOutcome.result;
+        await persistProgress('saving', `Guardando el vídeo y el resumen de ${user.username}.`, { phase: 'ready', progress: 100 });
+        const previousFilename = await saveWrappedPrecompilation(user.id, year, snapshot, result.videoFilename, schedule.expiresAt);
+        if (previousFilename && previousFilename !== result.videoFilename) {
+          await removeUnusedPrecompiledWrappedVideo(previousFilename);
+        }
+        if (result.cached) reused += 1;
+        else generated += 1;
+        console.info(`[WRAPPED] ${year} ${accountIndex}/${total} (${user.username}): ${result.cached ? 'reutilizado' : 'generado'} ${result.videoFilename}.`);
+      }
+    } catch (error) {
+      failed += 1;
+      if (errors.length < 20) errors.push({ username: user.username, error: error.message });
+      console.error(`[WRAPPED] No se pudo precompilar ${year} para ${user.username}:`, error.message);
+    }
+
+    processed += 1;
+    const current = processed;
+    const details = {
+      year,
+      trigger,
+      phase: 'account-complete',
+      currentUsername: user.username,
+      currentAccountIndex: current,
+      currentAccountTotal: total,
+      currentAccountElapsedSeconds: Math.floor((Date.now() - accountStartedAt) / 1000),
+      currentRenderPhase: null,
+      currentRenderProgress: 0,
+      message: `Procesadas ${current} de ${total} cuentas; última: ${user.username}.`,
+      generated,
+      reused,
+      skipped,
+      failed,
+      errors,
+    };
+    await updateTask(id, { current, total, details });
+  }
+
+  console.info(`[WRAPPED] ${year}: limpiando precompilaciones obsoletas.`);
+  await updateTask(id, {
+    current: processed,
+    total,
+    details: {
+      year,
+      trigger,
+      phase: 'cleaning',
+      message: `Limpiando precompilaciones obsoletas de ${year}.`,
+      generated,
+      reused,
+      skipped,
+      failed,
+      errors,
+    },
+  });
+  const stalePrecompilations = await deleteWrappedPrecompilations(year, users.map(user => user.id));
+  for (const precompilation of stalePrecompilations) {
+    try {
+      await removeUnusedPrecompiledWrappedVideo(precompilation.video_filename);
+    } catch (error) {
+      failed += 1;
+      if (errors.length < 20) errors.push({ username: precompilation.user_id, error: error.message });
+      console.error(`[WRAPPED] No se pudo limpiar el MP4 antiguo de ${year}:`, error.message);
+    }
+  }
+
+  const elapsedSeconds = Math.floor((Date.now() - taskStartedAt) / 1000);
+  const message = failed
+    ? `Precompilación de Wrapped ${year} terminada con ${failed} errores.`
+    : `Precompilación de Wrapped ${year} completada.`;
+  console.info(`[WRAPPED] ${message} ${processed}/${total} cuentas · ${generated} generados · ${reused} reutilizados · ${skipped} omitidos · ${elapsedSeconds}s.`);
+  return {
+    year,
+    trigger,
+    total,
+    processed,
+    generated,
+    reused,
+    skipped,
+    failed,
+    errors,
+    elapsedSeconds,
+    message,
+  };
+}
+
 async function executeTask(id, type, payload = []) {
   try {
     let result;
@@ -1070,6 +1299,7 @@ async function executeTask(id, type, payload = []) {
     else if (type === 'folder-playlist-sync') result = await processFolderPlaylistSync(id);
     else if (type === 'artwork-refresh') result = await processArtworkRefresh(id);
     else if (type === 'missing-cover-fill') result = await processMissingCoverFill(id);
+    else if (type === 'wrapped-precompile-all') result = await processWrappedPrecompileAll(id, payload);
     else if (type === 'batch-upload') result = await processBatchUpload(id, payload);
     else result = await processMp3RenameImport(id, payload);
     await updateTask(id, {
@@ -1079,19 +1309,19 @@ async function executeTask(id, type, payload = []) {
         message: result.cancelled
           ? 'Tarea detenida. Los cambios ya aplicados se conservaron.'
           : result.failed
-            ? 'El proceso terminó con errores. Revisa los detalles antes de volver a intentarlo.'
-            : 'Tarea completada.',
+              ? result.message || 'El proceso terminó con errores. Revisa los detalles antes de volver a intentarlo.'
+              : result.message || 'Tarea completada.',
       },
       complete: true,
     });
   } catch (error) {
     console.error(`[ADMIN-TASK] id=${id} type=${type} failed:`, error);
+    const details = type === 'wrapped-precompile-all'
+      ? { year: payload.year, trigger: payload.trigger, message: 'No se pudo completar la precompilación.', error: error.message }
+      : { message: 'No se pudo completar la tarea. Revisa los registros del servidor.', error: error.message };
     await updateTask(id, {
       state: 'failed',
-      details: {
-        message: 'No se pudo completar la tarea. Revisa los registros del servidor.',
-        error: error.message,
-      },
+      details,
       complete: true,
     });
   } finally {
@@ -1105,22 +1335,63 @@ async function executeTask(id, type, payload = []) {
 
 function enqueueTask(id, type, payload = []) {
   setImmediate(() => {
-    taskQueue = taskQueue.then(() => executeTask(id, type, payload)).catch(() => {
-      console.error(`[ADMIN-TASK] id=${id} could not persist its final state`);
-    });
+    if (type === 'wrapped-precompile-all') {
+      wrappedTaskQueue = wrappedTaskQueue.then(() => executeTask(id, type, payload)).catch(() => {
+        console.error(`[ADMIN-TASK] id=${id} could not persist its final state`);
+      });
+    } else {
+      taskQueue = taskQueue.then(() => executeTask(id, type, payload)).catch(() => {
+        console.error(`[ADMIN-TASK] id=${id} could not persist its final state`);
+      });
+    }
   });
 }
 
-export async function startAdminTask(type) {
+export async function startAdminTask(type, options = {}) {
   if (!TASK_TYPES.has(type)) return null;
+  let payload = [];
+  let initialDetails = { message: 'Tarea en cola.' };
+  if (type === 'wrapped-precompile-all') {
+    const year = Number(options.year);
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) return null;
+    const trigger = options.trigger === 'scheduled' ? 'scheduled' : 'manual';
+    payload = { year, trigger };
+    initialDetails = { ...initialDetails, year, trigger };
+  }
+
   const id = crypto.randomUUID();
   const connection = await getConnection();
+  if (type === 'wrapped-precompile-all') {
+    const [existingRows] = await connection.execute(
+      `SELECT id, state, details FROM admin_tasks
+       WHERE task_type = ? AND JSON_UNQUOTE(JSON_EXTRACT(details, '$.year')) = ?
+       ORDER BY created_at DESC LIMIT 10`,
+      [type, String(payload.year)]
+    );
+    for (const row of existingRows) {
+      let details = row.details;
+      if (typeof details === 'string') {
+        try {
+          details = JSON.parse(details);
+        } catch {
+          details = {};
+        }
+      }
+      if (Number(details?.year) !== payload.year) continue;
+      const state = String(row.state).toLowerCase();
+      const isTerminal = ['completed', 'failed', 'cancelled', 'canceled'].includes(state);
+      if (payload.trigger === 'scheduled' && (!isTerminal || details?.trigger === 'scheduled')) return null;
+      if (!isTerminal) {
+        return getAdminTask(row.id);
+      }
+    }
+  }
   await connection.execute(
     'INSERT INTO admin_tasks (id, task_type, state, details) VALUES (?, ?, ?, ?)',
-    [id, type, 'queued', JSON.stringify({ message: 'Tarea en cola.' })]
+    [id, type, 'queued', JSON.stringify(initialDetails)]
   );
   if (type === 'missing-cover-fill') getTaskControl(id);
-  enqueueTask(id, type);
+  enqueueTask(id, type, payload);
   return getAdminTask(id);
 }
 

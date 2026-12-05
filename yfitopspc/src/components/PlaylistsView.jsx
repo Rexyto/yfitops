@@ -452,7 +452,7 @@ function PlaylistArtwork({ cover, songs, style }) {
 function PlaylistDetail({
   playlist, type, songs, isDownloaded, onBack, token, canEdit, isOwner, username,
   onUpdatePlaylist, onDeletePlaylist, onSharePlaylist, onAddCollaborator, onCreateCollaboratorInvite,
-  onRemoveCollaborator, onUploadPlaylistCover,
+  onRemoveCollaborator, onUploadPlaylistCover, onReloadPlaylist,
 }) {
   const { playSong, playShuffle, toggleFavorite, favorites, addToQueue, addManyToQueue, playlists, profile, updatePlaylist } = useMusicStore(
     state => ({
@@ -481,6 +481,7 @@ function PlaylistDetail({
   const [loadingMore, setLoadingMore] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [conflictLatest, setConflictLatest] = useState(null);
   const [retry, setRetry] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
   const [editMode, setEditMode] = useState(false);
@@ -489,6 +490,26 @@ function PlaylistDetail({
   const requestId = useRef(0);
   const menuRef = useRef(null);
   const coverInputRef = useRef(null);
+
+  const handlePlaylistUpdateError = error => {
+    if (error.code === 'PLAYLIST_EDIT_CONFLICT' && error.latestPlaylist) {
+      setConflictLatest(error.latestPlaylist);
+      setLoadError(error.message || 'La playlist cambió. Recarga la última versión antes de guardar.');
+      return;
+    }
+    setLoadError(error.message || 'playlists.loadError');
+  };
+
+  const reloadConflictedPlaylist = async () => {
+    if (!conflictLatest) return;
+    setManualSongIds(conflictLatest.songs || []);
+    setDraftName(conflictLatest.name || '');
+    setDraftVisibility(conflictLatest.visibility || 'private');
+    setEditMode(false);
+    setLoadError('');
+    await onReloadPlaylist?.(conflictLatest);
+    setConflictLatest(null);
+  };
 
   // Se manda al servidor en cada heartbeat mientras suena una canción de
   // esta playlist, para las estadísticas de "colección más escuchada".
@@ -604,7 +625,7 @@ function PlaylistDetail({
       await updatePlaylist(targetPlaylist.id, { songs: [...ids, String(songToAdd.id)] });
       setSongToAdd(null);
     } catch (error) {
-      setLoadError(error.message || 'playlists.loadError');
+      handlePlaylistUpdateError(error);
     } finally {
       setActionLoading(false);
     }
@@ -617,7 +638,7 @@ function PlaylistDetail({
       await onUpdatePlaylist(playlist.id, { songs: nextIds });
       setManualSongIds(nextIds);
     } catch (error) {
-      setLoadError(error.message || 'playlists.loadError');
+      handlePlaylistUpdateError(error);
     } finally {
       setActionLoading(false);
     }
@@ -675,7 +696,7 @@ function PlaylistDetail({
       const playlistSongs = includeSearch ? await getActionSongs() : await getAllPlaylistSongs();
       if (playlistSongs.length) action(playlistSongs);
     } catch (error) {
-      setLoadError(error.message || 'playlists.loadError');
+      handlePlaylistUpdateError(error);
     } finally {
       setActionLoading(false);
     }
@@ -700,7 +721,11 @@ function PlaylistDetail({
             coverUrl: playlist.coverUrl,
             totalDuration,
           },
-          playlistSongs.map(song => ({ ...song, _fullUrl: `${SERVER_URL}${song.url}` }))
+          playlistSongs.map(song => {
+            const url = `${SERVER_URL}${song.url}`;
+            const markedUrl = url.includes('?') ? `${url}&yfitops_client=pc` : `${url}?yfitops_client=pc`;
+            return { ...song, _fullUrl: markedUrl };
+          })
         );
       }
     } catch (error) {
@@ -734,7 +759,7 @@ function PlaylistDetail({
       await onUpdatePlaylist(playlist.id, updates);
       setEditMode(false);
     } catch (error) {
-      setLoadError(error.message || 'playlists.loadError');
+      handlePlaylistUpdateError(error);
     } finally {
       setActionLoading(false);
     }
@@ -748,7 +773,7 @@ function PlaylistDetail({
     try {
       await onUploadPlaylistCover(playlist.id, file);
     } catch (error) {
-      setLoadError(error.message || 'playlists.loadError');
+      handlePlaylistUpdateError(error);
     } finally {
       setActionLoading(false);
       event.target.value = '';
@@ -779,7 +804,6 @@ function PlaylistDetail({
   return (
     <div className="playlist-detail-view">
       <section className="playlist-detail-hero" style={{ '--playlist-color': color }}>
-        <button type="button" className="playlist-back-button" onClick={onBack}>{t('playlists.back')}</button>
         <div className="playlist-detail-cover">
           <PlaylistArtwork cover={cover} songs={allSongs} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
         </div>
@@ -1000,7 +1024,10 @@ function PlaylistDetail({
         {loading && <p className="playlist-status" role="status">{t('playlists.loading')}</p>}
         {loadError && (
           <p className="playlist-error" role="alert">
-            {t(loadError)} <button type="button" onClick={() => setRetry(value => value + 1)}>{t('playlists.retry')}</button>
+            {conflictLatest ? loadError : t(loadError)}
+            {conflictLatest
+              ? <button type="button" onClick={reloadConflictedPlaylist}>Recargar última versión</button>
+              : <button type="button" onClick={() => setRetry(value => value + 1)}>{t('playlists.retry')}</button>}
           </p>
         )}
         {filtered.map((song, index) => {
@@ -1127,7 +1154,7 @@ function PlaylistDetail({
 }
 
 // ── Componente principal ─────────────────────────────────────
-export default function PlaylistsView({ initialPlaylist, onInitialPlaylistOpened }) {
+export default function PlaylistsView({ initialPlaylist, onInitialPlaylistOpened, onExit }) {
   const { playlists, songs, token } = useMusicStore(
     state => ({
       playlists: state.playlists, songs: state.songs,
@@ -1161,6 +1188,14 @@ export default function PlaylistsView({ initialPlaylist, onInitialPlaylistOpened
   const [coverPlaylistId, setCoverPlaylistId] = useState(null);
   const playlistCoverInputRef = useRef(null);
   const shareRequestId = useRef(0);
+
+  const reloadConflictedPlaylist = async latest => {
+    try {
+      await useMusicStore.getState().fetchAll(token);
+    } catch {}
+    const refreshed = useMusicStore.getState().playlists.find(item => String(item.id) === String(latest.id)) || latest;
+    setDetail(current => String(current?.playlist?.id) === String(latest.id) ? { ...current, playlist: refreshed } : current);
+  };
 
   const closeShareDialog = useCallback(() => {
     shareRequestId.current += 1;
@@ -1286,7 +1321,7 @@ export default function PlaylistsView({ initialPlaylist, onInitialPlaylistOpened
   const uploadPlaylistCoverInDetail = async (playlistId, file) => {
     const result = await uploadPlaylistCover(playlistId, file);
     setDetail(current => current?.playlist.id === playlistId
-      ? { ...current, playlist: { ...current.playlist, coverUrl: result.coverUrl } }
+      ? { ...current, playlist: { ...current.playlist, coverUrl: result.coverUrl, revision: result.revision || current.playlist.revision } }
       : current);
     return result;
   };
@@ -1362,7 +1397,11 @@ export default function PlaylistsView({ initialPlaylist, onInitialPlaylistOpened
           onCreateCollaboratorInvite={createInviteLink}
           onRemoveCollaborator={removeCollaborator}
           onUploadPlaylistCover={uploadPlaylistCoverInDetail}
-          onBack={() => setDetail(null)}
+          onReloadPlaylist={reloadConflictedPlaylist}
+          onBack={() => {
+            setDetail(null);
+            onExit?.();
+          }}
         />
         {shareDialog && <SharePlaylistDialog dialog={shareDialog} onClose={closeShareDialog} onCopy={copyShareLink} t={t} />}
       </>
@@ -1387,73 +1426,7 @@ export default function PlaylistsView({ initialPlaylist, onInitialPlaylistOpened
     );
   }
 
-  return (
-    <div style={styles.container}>
-      <div style={styles.header}>
-        <h1 style={styles.title}>{t('playlists.title')}</h1>
-        <div style={styles.headerActions}>
-          <span style={styles.sub}>{t('playlists.count', playlists.length)}</span>
-        </div>
-        <form onSubmit={createManualPlaylist} style={styles.createPlaylistForm}>
-          <input
-            value={newPlaylistName}
-            onChange={event => setNewPlaylistName(event.target.value)}
-            placeholder={t('playlists.newName')}
-            maxLength={255}
-            style={styles.smartInput}
-          />
-          <select value={newPlaylistVisibility} onChange={event => setNewPlaylistVisibility(event.target.value)} style={styles.smartInput}>
-            <option value="private">{t('playlists.private')}</option>
-            <option value="public">{t('playlists.public')}</option>
-          </select>
-          <button type="submit" style={styles.smartPrimaryBtn} disabled={!newPlaylistName.trim()}>{t('playlists.create')}</button>
-        </form>
-        <input
-          ref={playlistCoverInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          hidden
-          onChange={event => {
-            const file = event.target.files?.[0];
-            if (file && coverPlaylistId) {
-              uploadPlaylistCover(coverPlaylistId, file)
-                .catch(error => setPlaylistError(error.message || t('playlists.loadError')))
-                .finally(() => setCoverPlaylistId(null));
-            }
-            event.target.value = '';
-          }}
-        />
-        {playlistError && <p style={styles.smartError} role="alert">{playlistError}</p>}
-      </div>
-
-      {playlists.length > 0 && (
-        <section style={styles.section}>
-          <h3 style={styles.sectionTitle}>{t('playlists.mine')}</h3>
-          <div style={styles.grid}>
-            {playlists.map(pl => {
-              const isOwner = pl.userId === profile?.id;
-              return (
-                <div key={pl.id} style={styles.managedPlaylist}>
-                  <div className="playlist-card-shell">
-                    <PlaylistCard playlist={pl} type="manual" isDownloaded={isPlaylistDownloaded(pl.id)} onClick={() => setDetail({ type: 'manual', playlist: pl })} />
-                    {isOwner && <PlaylistCardMenu playlist={pl} onAction={action => handlePlaylistCardAction(pl, action)} />}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {playlists.length === 0 && (
-        <div style={styles.empty}>
-          <span style={{ fontSize: 56 }}>🎶</span>
-          <p style={{ color: 'var(--text)', fontSize: 20, fontWeight: 700, margin: '16px 0 8px' }}>{t('playlists.emptyOverall')}</p>
-          <p style={{ color: 'var(--text-dim)', fontSize: 14 }}>{t('playlists.emptyOverallHint')}</p>
-        </div>
-      )}
-    </div>
-  );
+  return null;
 }
 
 const styles = {

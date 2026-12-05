@@ -12,7 +12,6 @@ function Icon({ name }) {
     heart: <path d="M20.8 8.8c0 4.1-8.8 10-8.8 10s-8.8-5.9-8.8-10a4.8 4.8 0 0 1 8.8-2.6 4.8 4.8 0 0 1 8.8 2.6Z" />,
     radio: <><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="2" /><path d="M12 3.5v3M20.5 12h-3M12 20.5v-3M3.5 12h3" /></>,
     list: <><path d="M4 6h16M4 12h16M4 18h16" /><path d="M2 6h.01M2 12h.01M2 18h.01" /></>,
-    plus: <><path d="M12 5v14M5 12h14" /></>,
     collapse: <><path d="M9 4H4v5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></>,
   };
   return (
@@ -38,7 +37,6 @@ export default function Sidebar({ tab, navigate, onSelectPlaylist, onToggleColla
   const t = useT();
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
-  const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [selectedCollectionKey, setSelectedCollectionKey] = useState('');
 
   useEffect(() => {
@@ -79,26 +77,14 @@ export default function Sidebar({ tab, navigate, onSelectPlaylist, onToggleColla
             <Icon name="list" /><span>{t('library.title')}</span>
           </button>
           <div className="library-heading-actions">
-            <button type="button" className="library-icon-button" onClick={() => setCreateMenuOpen(value => !value)} aria-label={t('library.create')} aria-expanded={createMenuOpen} title={t('library.create')}>
-              <Icon name="plus" />
-            </button>
             <button type="button" className="library-icon-button library-collapse-button" onClick={onToggleCollapsed} aria-label={t('navigation.toggleSidebar')} title={t('navigation.toggleSidebar')}>
               <Icon name="collapse" />
             </button>
           </div>
-          {createMenuOpen && (
-            <div className="library-create-menu" role="menu">
-              <button type="button" role="menuitem" onClick={() => { setCreateMenuOpen(false); navigate('playlists'); }}>
-                <span className="library-create-icon"><Icon name="plus" /></span>
-                <span><strong>{t('library.create')}</strong><small>{t('library.createHint')}</small></span>
-              </button>
-            </div>
-          )}
         </header>
 
         <div className="library-filters" role="group" aria-label={t('library.title')}>
           <button type="button" className={filter === 'all' ? 'active' : ''} onClick={() => chooseFilter('all', 'home')}>{t('library.all')}</button>
-          <button type="button" className={filter === 'playlists' ? 'active' : ''} onClick={() => chooseFilter('playlists', 'playlists')}>{t('nav.playlists')}</button>
           <button type="button" className={filter === 'favorites' ? 'active' : ''} onClick={() => chooseFilter('favorites', 'favorites')}>{t('nav.favorites')}</button>
         </div>
 

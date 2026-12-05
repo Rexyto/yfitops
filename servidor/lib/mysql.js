@@ -5,6 +5,20 @@ import { runMigrations } from './migrations.js';
 let pool;
 const mysqlDebug = process.env.MYSQL_DEBUG === 'true' || process.env.DEBUG_MYSQL === 'true';
 
+const DATABASE_CONNECTION_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'PROTOCOL_CONNECTION_LOST',
+  'PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR',
+]);
+
+export function isDatabaseConnectionError(error) {
+  return DATABASE_CONNECTION_ERROR_CODES.has(error?.code);
+}
+
 function getDbConfig() {
   return {
     host: process.env.MYSQL_HOST || '192.168.1.64',
@@ -14,7 +28,12 @@ function getDbConfig() {
     database: process.env.MYSQL_DATABASE || 'yfitops',
     waitForConnections: true,
     connectionLimit: 10,
-    queueLimit: 0,
+    maxIdle: 10,
+    idleTimeout: 60000,
+    connectTimeout: 10000,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 0,
+    queueLimit: 50,
   };
 }
 

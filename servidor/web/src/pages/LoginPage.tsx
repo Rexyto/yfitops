@@ -1,7 +1,6 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 
-export default function LoginPage({ onLogin }: any) {
+export default function LoginPage({ onLogin, onMaintenance }: any) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [temporaryPassword, setTemporaryPassword] = useState('');
@@ -11,10 +10,7 @@ export default function LoginPage({ onLogin }: any) {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const navigate = useNavigate();
-  const continueTo = new URLSearchParams(window.location.search).get('continue');
-  const destination = continueTo?.startsWith('/') && !continueTo.startsWith('//') ? continueTo : '/home';
-
+  const [suspendedContact, setSuspendedContact] = useState<string | null>(null);
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -30,6 +26,14 @@ export default function LoginPage({ onLogin }: any) {
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
+        if (data.code === 'ACCOUNT_SUSPENDED') {
+          setSuspendedContact(typeof data.contact === 'string' ? data.contact : '');
+          return;
+        }
+        if (data.code === 'SERVICE_MAINTENANCE') {
+          onMaintenance?.(data.maintenance);
+          return;
+        }
         throw new Error(data.error || 'Usuario o contraseña incorrectos');
       }
 
@@ -42,11 +46,17 @@ export default function LoginPage({ onLogin }: any) {
       }
 
       const meResponse = await fetch('/web/me', { credentials: 'include' });
-      if (!meResponse.ok) throw new Error('No se pudo validar la sesión');
+      if (!meResponse.ok) {
+        const meError = await meResponse.json().catch(() => ({}));
+        if (meError.code === 'SERVICE_MAINTENANCE') {
+          onMaintenance?.(meError.maintenance);
+          return;
+        }
+        throw new Error('No se pudo validar la sesión');
+      }
       const me = await meResponse.json();
 
       onLogin(me);
-      navigate(destination);
     } catch (loginError) {
       setError(loginError instanceof Error ? loginError.message : 'Error de conexión con el servidor');
     } finally {
@@ -70,19 +80,42 @@ export default function LoginPage({ onLogin }: any) {
         body: JSON.stringify({ username, currentPassword: temporaryPassword, newPassword, confirmPassword }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'No se pudo cambiar la contraseña');
+      if (!response.ok) {
+        if (data.code === 'SERVICE_MAINTENANCE') {
+          onMaintenance?.(data.maintenance);
+          return;
+        }
+        if (data.code === 'ACCOUNT_SUSPENDED') {
+          setSuspendedContact(typeof data.contact === 'string' ? data.contact : '');
+          return;
+        }
+        throw new Error(data.error || 'No se pudo cambiar la contraseña');
+      }
       setTemporaryPassword('');
       const meResponse = await fetch('/web/me', { credentials: 'include' });
-      if (!meResponse.ok) throw new Error('No se pudo validar la sesión');
+      if (!meResponse.ok) {
+        const meError = await meResponse.json().catch(() => ({}));
+        if (meError.code === 'SERVICE_MAINTENANCE') {
+          onMaintenance?.(meError.maintenance);
+          return;
+        }
+        throw new Error('No se pudo validar la sesión');
+      }
       const me = await meResponse.json();
       onLogin(me);
-      navigate(destination);
     } catch (changeError) {
       setError(changeError instanceof Error ? changeError.message : 'No se pudo cambiar la contraseña');
     } finally {
       setLoading(false);
     }
   };
+
+  if (suspendedContact !== null) {
+    return <main className="service-blocked-screen" role="status">
+      <h1>Has sido suspendido por un administrador. Por favor, contacta con:</h1>
+      {suspendedContact && <p className="suspension-contact">{suspendedContact}</p>}
+    </main>;
+  }
 
   return (
     <div className="login-page">
@@ -97,7 +130,7 @@ export default function LoginPage({ onLogin }: any) {
           </div>
         </div>
 
-          {mustChangePassword && <p className="page-subtitle">Mínimo 12 caracteres, sin espacios y con 3 tipos de caracteres.</p>}
+          {mustChangePassword && <p className="page-subtitle">Entre 8 y 20 caracteres, sin espacios y con 3 tipos de caracteres.</p>}
           <form onSubmit={mustChangePassword ? handleChangePassword : handleLogin} className="login-form">
             {!mustChangePassword ? <>
               <input
@@ -118,8 +151,8 @@ export default function LoginPage({ onLogin }: any) {
                 disabled={loading}
               />
             </> : <>
-              <input className="input" type={showPassword ? 'text' : 'password'} placeholder="Nueva contraseña" autoComplete="new-password" value={newPassword} onChange={e => setNewPassword(e.target.value)} disabled={loading} />
-              <input className="input" type={showPassword ? 'text' : 'password'} placeholder="Confirmar contraseña" autoComplete="new-password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} disabled={loading} />
+              <input className="input" type={showPassword ? 'text' : 'password'} placeholder="Nueva contraseña" autoComplete="new-password" minLength={8} maxLength={20} value={newPassword} onChange={e => setNewPassword(e.target.value)} disabled={loading} />
+              <input className="input" type={showPassword ? 'text' : 'password'} placeholder="Confirmar contraseña" autoComplete="new-password" minLength={8} maxLength={20} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} disabled={loading} />
             </>}
             <button type="button" className="btn btn-secondary" onClick={() => setShowPassword(value => !value)}>
               {showPassword ? 'Ocultar contraseñas' : 'Mostrar contraseñas'}

@@ -525,7 +525,7 @@ export default function PlaylistsScreen({
 }) {
   const {
     playlists, songs, profile, createPlaylist, deletePlaylist, updatePlaylist,
-    sharePlaylist, createCollaboratorInvite, addPlaylistCollaborator, removePlaylistCollaborator, uploadPlaylistCover,
+    sharePlaylist, shareSong, createCollaboratorInvite, addPlaylistCollaborator, removePlaylistCollaborator, uploadPlaylistCover,
     playSong, favorites, toggleFavorite, SERVER_URL, isShuffling, toggleShuffle,
     currentSong, isPlaying, addToQueue, fetchFolderPlaylistSongs, extendCurrentFolderPlayback,
     smartPlaylists, fetchSmartPlaylistSongs, saveSmartPlaylist, deleteSmartPlaylist,
@@ -561,6 +561,32 @@ export default function PlaylistsScreen({
   const [collaboratorName, setCollaboratorName] = useState('');
   const [collaboratorPermission, setCollaboratorPermission] = useState('view');
   const [editSongs, setEditSongs]               = useState([]);
+  const handlePlaylistUpdateError = (error, playlistId) => {
+    if (error.code !== 'PLAYLIST_EDIT_CONFLICT') {
+      Alert.alert(t('login.errorTitle'), error.message || t('playlists.loadError'));
+      return;
+    }
+    Alert.alert('Conflicto de edición', error.message, [
+      { text: 'Mantener cambios', style: 'cancel' },
+      {
+        text: 'Recargar última versión',
+        onPress: async () => {
+          const currentPlaylists = await loadPlaylists();
+          const latest = (currentPlaylists || []).find(item => String(item.id) === String(playlistId))
+            || error.latestPlaylist;
+          if (!latest) return;
+          if (String(selectedPlaylist?.id) === String(playlistId)) {
+            setSelectedPlaylist(latest);
+            setEditSongs(latest.songs || []);
+          }
+          if (String(renamingPlaylist?.id) === String(playlistId)) {
+            setRenamingPlaylist(latest);
+            setRenameValue(latest.name);
+          }
+        },
+      },
+    ]);
+  };
   const [searchVisible, setSearchVisible]       = useState(false);
   const [searchQuery, setSearchQuery]           = useState('');
   const [folderSongs, setFolderSongs] = useState([]);
@@ -916,7 +942,7 @@ export default function PlaylistsScreen({
       await updatePlaylist(target.id, { songs: merged });
       setAddToPlaylistSource(null);
     } catch (error) {
-      Alert.alert(t('login.errorTitle'), error.message || t('playlists.loadError'));
+      handlePlaylistUpdateError(error, target.id);
     }
   };
 
@@ -928,7 +954,7 @@ export default function PlaylistsScreen({
       setSelectedPlaylist(updated);
       setMenuSong(null);
     } catch (error) {
-      Alert.alert(t('login.errorTitle'), error.message || t('playlists.loadError'));
+      handlePlaylistUpdateError(error, selectedPlaylist.id);
     }
   };
 
@@ -962,6 +988,17 @@ export default function PlaylistsScreen({
     }
   };
 
+  const handleShareSong = async song => {
+    setMenuSong(null);
+    try {
+      const { shareUrl } = await shareSong(song.id);
+      if (!shareUrl) throw new Error(t('songs.shareError'));
+      await Share.share({ message: shareUrl, url: shareUrl });
+    } catch (error) {
+      Alert.alert(t('login.errorTitle'), error.message || t('songs.shareError'));
+    }
+  };
+
   const handleUploadPlaylistCover = async playlist => {
     try {
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -976,7 +1013,11 @@ export default function PlaylistsScreen({
         await uploadPlaylistCover(playlist.id, result.assets[0].uri);
       }
     } catch (error) {
-      Alert.alert(t('login.errorTitle'), error.message === 'no-permission' ? t('settings.profile.noPermission') : error.message || t('playlists.loadError'));
+      if (error.code === 'PLAYLIST_EDIT_CONFLICT') {
+        handlePlaylistUpdateError(error, playlist.id);
+      } else {
+        Alert.alert(t('login.errorTitle'), error.message === 'no-permission' ? t('settings.profile.noPermission') : error.message || t('playlists.loadError'));
+      }
     }
   };
 
@@ -1069,7 +1110,7 @@ export default function PlaylistsScreen({
           try {
             await updatePlaylist(playlist.id, { visibility: playlist.visibility === 'public' ? 'private' : 'public' });
           } catch (error) {
-            Alert.alert(t('login.errorTitle'), error.message || t('playlists.loadError'));
+            handlePlaylistUpdateError(error, playlist.id);
           }
         },
       ));
@@ -1233,6 +1274,15 @@ export default function PlaylistsScreen({
               </View>
               <Text style={styles.optionsActionText}>{t(isFavorite ? 'player.removeFavorite' : 'player.addFavorite')}</Text>
             </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.optionsAction}
+              onPress={() => handleShareSong(menuSong)}
+              accessibilityRole="button"
+              accessibilityLabel={t('songs.share')}
+            >
+              <View style={styles.optionsActionIcon}><Icon name="share-outline" size={22} color={colors.textMuted} /></View>
+              <Text style={styles.optionsActionText}>{t('songs.share')}</Text>
+            </TouchableOpacity>
             {canEdit && (
               <TouchableOpacity
                 style={styles.optionsAction}
@@ -1324,8 +1374,12 @@ export default function PlaylistsScreen({
   };
 
   const saveEdit = async () => {
-    await updatePlaylist(selectedPlaylist.id, { songs: editSongs });
-    setView('songs');
+    try {
+      await updatePlaylist(selectedPlaylist.id, { songs: editSongs });
+      setView('songs');
+    } catch (error) {
+      handlePlaylistUpdateError(error, selectedPlaylist.id);
+    }
   };
 
   const openPlaylist = (pl) => { setSelectedPlaylist(pl); setSearchVisible(false); setSearchQuery(''); setView('songs'); };

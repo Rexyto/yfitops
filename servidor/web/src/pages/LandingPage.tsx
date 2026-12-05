@@ -21,6 +21,9 @@ export default function LandingPage() {
             <Link to="/status" className="landing-secondary-action">
               Estado del servicio
             </Link>
+            <Link to="/creators" className="landing-secondary-action">
+              YFitops Creators
+            </Link>
           </div>
           <p className="landing-access-note">
             Servicio privado. Necesitas una cuenta autorizada para acceder.

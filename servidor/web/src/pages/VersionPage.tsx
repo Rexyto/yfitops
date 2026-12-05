@@ -9,6 +9,7 @@ interface UpdateData {
   notes: string;
   pc?: {
     version: string;
+    buildNumber?: number;
     exeUrl?: string;
     exeSha256?: string;
     notes: string;
@@ -85,7 +86,9 @@ export default function VersionPage() {
       id: 'pc',
       name: 'Windows',
       description: 'Tu experiencia completa de YFitops en el escritorio.',
-      version: updates.pc?.version,
+      version: updates.pc
+        ? `${updates.pc.version}${updates.pc.buildNumber ? ` · compilación ${updates.pc.buildNumber}` : ''}`
+        : undefined,
       notes: updates.pc?.notes,
       url: updates.pc?.exeUrl || (updates.pc?.version ? `/downloads/yfitopspc-${updates.pc.version}.exe` : ''),
       checksum: updates.pc?.exeSha256,

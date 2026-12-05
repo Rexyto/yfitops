@@ -3,6 +3,51 @@ import useMusicStore from './MusicStore';
 
 const THEME_KEY = 'yfitops_theme';
 const LANG_KEY = 'yfitops_language';
+const PLAYBACK_SHORTCUTS_KEY = 'yfitops_playback_shortcuts';
+const DOWNLOAD_RULES_KEY = 'yfitops_download_rules';
+const DEFAULT_PLAYBACK_SHORTCUTS = {
+  playPause: 'CommandOrControl+Alt+Shift+Space',
+  next: 'CommandOrControl+Alt+Shift+Right',
+  previous: 'CommandOrControl+Alt+Shift+Left',
+  volumeUp: 'CommandOrControl+Alt+Shift+Up',
+  volumeDown: 'CommandOrControl+Alt+Shift+Down',
+};
+const DEFAULT_DOWNLOAD_RULES = {
+  wifiOnly: false,
+  maxSongsPerPlaylist: 0,
+  autoSaveNewTracks: false,
+};
+
+function readDownloadRules() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(DOWNLOAD_RULES_KEY) || 'null');
+    const maxSongs = Number(saved?.maxSongsPerPlaylist);
+    return {
+      wifiOnly: saved?.wifiOnly === true,
+      maxSongsPerPlaylist: [0, 50, 100, 250].includes(maxSongs) ? maxSongs : DEFAULT_DOWNLOAD_RULES.maxSongsPerPlaylist,
+      autoSaveNewTracks: saved?.autoSaveNewTracks === true,
+    };
+  } catch {
+    return DEFAULT_DOWNLOAD_RULES;
+  }
+}
+
+function isWifiConnection() {
+  return navigator.connection?.type === 'wifi';
+}
+
+function readPlaybackShortcuts() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PLAYBACK_SHORTCUTS_KEY) || 'null');
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return DEFAULT_PLAYBACK_SHORTCUTS;
+    return Object.fromEntries(Object.keys(DEFAULT_PLAYBACK_SHORTCUTS).map(action => [
+      action,
+      typeof saved[action] === 'string' ? saved[action] : null,
+    ]));
+  } catch {
+    return DEFAULT_PLAYBACK_SHORTCUTS;
+  }
+}
 
 // ── Temas disponibles ─────────────────────────────────────────
 // `swatch` son los 2 colores que se pintan en la bolita del selector
@@ -57,6 +102,11 @@ const useSettingsStore = create((set, get) => ({
 
   // ── Sistema ───────────────────────────────────────────────
   launchOnStartup: true,
+  playbackShortcuts: readPlaybackShortcuts(),
+  playbackShortcutError: '',
+  downloadRules: readDownloadRules(),
+  isWifi: isWifiConnection(),
+  offlineDownloadNotice: '',
 
   // ── Conectividad ──────────────────────────────────────────
   isOnline: navigator.onLine,
@@ -78,6 +128,18 @@ const useSettingsStore = create((set, get) => ({
     window.addEventListener('online', setOnline);
     window.addEventListener('offline', setOffline);
     set({ isOnline: navigator.onLine });
+    const connection = navigator.connection;
+    const updateConnectionType = async () => {
+      try {
+        const type = await window.electronAPI?.getNetworkType();
+        set({ isWifi: connection?.type === 'wifi' || type === 'wifi' });
+      } catch (error) {
+        console.warn('No se pudo detectar el tipo de conexión:', error.message);
+        set({ isWifi: connection?.type === 'wifi' });
+      }
+    };
+    connection?.addEventListener?.('change', () => { void updateConnectionType(); });
+    void updateConnectionType();
 
     // Foto de perfil
     try {
@@ -92,6 +154,16 @@ const useSettingsStore = create((set, get) => ({
       const enabled = await window.electronAPI?.getLaunchOnStartup();
       set({ launchOnStartup: typeof enabled === 'boolean' ? enabled : true });
     } catch {}
+
+    try {
+      const playbackShortcuts = readPlaybackShortcuts();
+      const result = await window.electronAPI?.setGlobalPlaybackShortcuts(playbackShortcuts);
+      if (result?.success === false) throw new Error('No se pudieron activar los atajos globales');
+      set({ playbackShortcuts, playbackShortcutError: '' });
+    } catch (error) {
+      set({ playbackShortcutError: error.message || 'No se pudieron activar los atajos globales' });
+    }
+    set({ downloadRules: readDownloadRules() });
 
     await get().refreshDownloads();
   },
@@ -121,6 +193,34 @@ const useSettingsStore = create((set, get) => ({
       set({ launchOnStartup: !enabled });
     }
   },
+
+  setPlaybackShortcuts: async (playbackShortcuts) => {
+    set({ playbackShortcutError: '' });
+    try {
+      const result = await window.electronAPI?.setGlobalPlaybackShortcuts(playbackShortcuts);
+      if (!result?.success) throw new Error('No se pudo registrar el atajo. Puede estar en uso por otra aplicación.');
+      localStorage.setItem(PLAYBACK_SHORTCUTS_KEY, JSON.stringify(result.shortcuts));
+      set({ playbackShortcuts: result.shortcuts, playbackShortcutError: '' });
+      return true;
+    } catch (error) {
+      const message = error.message || 'No se pudo registrar el atajo global';
+      set({ playbackShortcutError: message });
+      throw error;
+    }
+  },
+
+  setDownloadRules: (downloadRules) => {
+    const next = {
+      wifiOnly: downloadRules?.wifiOnly === true,
+      maxSongsPerPlaylist: [0, 50, 100, 250].includes(Number(downloadRules?.maxSongsPerPlaylist))
+        ? Number(downloadRules.maxSongsPerPlaylist)
+        : DEFAULT_DOWNLOAD_RULES.maxSongsPerPlaylist,
+      autoSaveNewTracks: downloadRules?.autoSaveNewTracks === true,
+    };
+    localStorage.setItem(DOWNLOAD_RULES_KEY, JSON.stringify(next));
+    set({ downloadRules: next, offlineDownloadNotice: '' });
+  },
+  setOfflineDownloadNotice: (offlineDownloadNotice) => set({ offlineDownloadNotice }),
 
   // ── Foto de perfil ────────────────────────────────────────
   uploadProfilePicture: async (file) => {
@@ -164,6 +264,23 @@ const useSettingsStore = create((set, get) => ({
   downloadPlaylist: async (meta, songsForPlaylist) => {
     const { id } = meta;
     if (get().downloadingIds.includes(id)) return;
+    const { downloadRules } = get();
+    let isWifi = navigator.connection?.type === 'wifi';
+    try {
+      const type = await window.electronAPI?.getNetworkType();
+      isWifi = isWifi || type === 'wifi';
+    } catch (error) {
+      if (downloadRules.wifiOnly) {
+        throw new Error(`No se pudo comprobar si la conexión es Wi-Fi: ${error.message}`);
+      }
+    }
+    set({ isWifi });
+    if (downloadRules.wifiOnly && !isWifi) {
+      throw new Error('Las descargas están limitadas a Wi-Fi y no se pudo confirmar una conexión Wi-Fi.');
+    }
+    if (downloadRules.maxSongsPerPlaylist > 0 && songsForPlaylist.length > downloadRules.maxSongsPerPlaylist) {
+      throw new Error(`El límite configurado es de ${downloadRules.maxSongsPerPlaylist} canciones por playlist.`);
+    }
     set(s => ({ downloadingIds: [...s.downloadingIds, id], downloadProgress: { ...s.downloadProgress, [id]: { done: 0, total: songsForPlaylist.length } } }));
 
     try {

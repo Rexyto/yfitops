@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 
 interface StatsPageProps {
   user: { username: string; role: 'superadmin' | 'user' };
-  scope?: 'personal' | 'global';
+  scope?: 'global';
 }
 
 interface ServerStats {
@@ -235,7 +235,7 @@ function PerformanceCharts({ data }: { data: PerformanceData | null }) {
     { key: 'pc', label: 'PC', color: '#5865f2' },
     { key: 'tv', label: 'TV', color: '#f59e0b' },
     { key: 'web', label: 'Panel web', color: '#38bdf8' },
-    { key: 'unknown', label: 'Sin identificar', color: '#a1a1aa' },
+    { key: 'unknown', label: 'Otros / no identificado', color: '#a1a1aa' },
   ] as const;
 
   return (
@@ -690,6 +690,6 @@ function PersonalStatsPage() {
   );
 }
 
-export default function StatsPage({ user, scope = 'personal' }: StatsPageProps) {
-  return scope === 'global' ? <GlobalStatsPage user={user} /> : <PersonalStatsPage />;
+export default function StatsPage({ user }: StatsPageProps) {
+  return <GlobalStatsPage user={user} />;
 }

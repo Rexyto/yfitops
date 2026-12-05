@@ -22,7 +22,48 @@ function isOwner(playlist, user) {
 
 function playlistResponse(playlist) {
   const { shareToken, ...safePlaylist } = playlist;
-  return safePlaylist;
+  return { ...safePlaylist, revision: playlistRevision(playlist) };
+}
+
+function parseSongIds(value) {
+  if (Array.isArray(value)) return value.map(String);
+  if (typeof value !== 'string') return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function playlistRevision(playlist) {
+  const revision = [
+    String(playlist.id),
+    String(playlist.name || ''),
+    parseSongIds(playlist.songs),
+    String(playlist.coverColor || ''),
+    String(playlist.coverUrl || ''),
+    playlist.visibility === 'public' ? 'public' : 'private',
+  ];
+  return crypto.createHash('sha256').update(JSON.stringify(revision)).digest('hex');
+}
+
+async function playlistFromCurrentRow(row) {
+  const cached = (await readData()).playlists.find(item => String(item.id) === String(row.id));
+  return playlistResponse({
+    ...(cached || {}),
+    id: row.id,
+    name: row.name,
+    songs: parseSongIds(row.songs),
+    coverColor: row.cover_color,
+    coverUrl: row.cover_url,
+    userId: row.user_id,
+    visibility: row.visibility,
+  });
+}
+
+function songShareTokenHash(token) {
+  return crypto.createHash('sha256').update(token).digest('hex');
 }
 
 export function registerUserPlaylistRoutes(app, prefix, middleware, getUser) {
@@ -48,6 +89,58 @@ export function registerUserPlaylistRoutes(app, prefix, middleware, getUser) {
     if (!playlist) return res.status(404).json({ error: 'Enlace de playlist no válido' });
     res.set('Cache-Control', 'no-store');
     res.json(playlistResponse(playlist));
+  }));
+
+  app.post(`${prefix}/songs/:id/share`, middleware, asyncRoute(async (req, res) => {
+    const user = userFor(req);
+    const pool = await getConnection();
+    const [rows] = await pool.execute('SELECT id FROM songs WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!rows[0]) return res.status(404).json({ error: 'Canción pública no encontrada' });
+
+    const token = crypto.randomBytes(32).toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/g, '');
+    await pool.execute(
+      'INSERT INTO song_share_links (token_hash, song_id, created_by) VALUES (?, ?, ?)',
+      [songShareTokenHash(token), String(rows[0].id), user.id]
+    );
+    res.set('Cache-Control', 'no-store');
+    res.status(201).json({
+      shareUrl: `${PUBLIC_WEB_URL}/share/song/${encodeURIComponent(token)}`,
+      appUrl: `yfitops://song/${encodeURIComponent(token)}`,
+    });
+  }));
+
+  app.get(`${prefix}/songs/shared/:token`, asyncRoute(async (req, res) => {
+    const token = req.params.token;
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+      return res.status(404).json({ error: 'Enlace de canción no válido' });
+    }
+    const pool = await getConnection();
+    const [rows] = await pool.execute(
+      `SELECT s.id
+       FROM song_share_links l
+       JOIN songs s ON s.id = l.song_id
+       WHERE l.token_hash = ? LIMIT 1`,
+      [songShareTokenHash(token)]
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'La canción pública ya no está disponible' });
+
+    const { songs } = await readData();
+    const song = songs.find(item => String(item.id) === String(rows[0].id));
+    if (!song) return res.status(404).json({ error: 'La canción pública ya no está disponible' });
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      id: song.id,
+      title: song.title,
+      artist: song.artist,
+      album: song.album,
+      genre: song.genre,
+      duration: song.duration,
+      url: song.url,
+      coverUrl: song.coverUrl,
+    });
   }));
 
   app.post(`${prefix}/playlists/shared/:token/import`, middleware, asyncRoute(async (req, res) => {
@@ -256,7 +349,10 @@ export function registerUserPlaylistRoutes(app, prefix, middleware, getUser) {
     try {
       await connection.beginTransaction();
       const [rows] = await connection.execute(
-        'SELECT id, name, songs, cover_color, cover_url, user_id FROM playlists WHERE id = ? LIMIT 1 FOR UPDATE',
+        `SELECT p.id, p.name, p.songs, p.cover_color, p.cover_url, p.user_id,
+                COALESCE(a.visibility, 'private') AS visibility
+         FROM playlists p LEFT JOIN playlist_access a ON a.playlist_id = p.id
+         WHERE p.id = ? LIMIT 1 FOR UPDATE`,
         [req.params.id]
       );
       const row = rows[0];
@@ -269,7 +365,7 @@ export function registerUserPlaylistRoutes(app, prefix, middleware, getUser) {
       if (!owner) {
         const [accessRows] = await connection.execute(
           `SELECT 1 FROM playlist_collaborators
-           WHERE playlist_id = ? AND user_id = ? AND permission = 'edit' LIMIT 1`,
+           WHERE playlist_id = ? AND user_id = ? AND permission = 'edit' LIMIT 1 FOR UPDATE`,
           [row.id, user.id]
         );
         if (!accessRows.length) {
@@ -278,8 +374,29 @@ export function registerUserPlaylistRoutes(app, prefix, middleware, getUser) {
         }
       }
 
+      const currentRevision = playlistRevision({
+        id: row.id,
+        name: row.name,
+        songs: row.songs,
+        coverColor: row.cover_color,
+        coverUrl: row.cover_url,
+        visibility: row.visibility,
+      });
+      if (req.body.revision !== currentRevision) {
+        const latestPlaylist = await playlistFromCurrentRow(row);
+        await connection.rollback();
+        return res.status(409).json({
+          code: 'PLAYLIST_EDIT_CONFLICT',
+          error: req.body.revision
+            ? 'La playlist cambió desde que la abriste. Recarga la versión más reciente antes de guardar.'
+            : 'Recarga la playlist antes de editarla para evitar sobrescribir cambios de otra sesión.',
+          latestPlaylist,
+        });
+      }
+
       const updates = [];
       const values = [];
+      let renamedPlaylist = null;
       if (req.body.songs !== undefined) {
         if (!Array.isArray(req.body.songs) || req.body.songs.some(id => typeof id !== 'string')) {
           await connection.rollback();
@@ -302,6 +419,7 @@ export function registerUserPlaylistRoutes(app, prefix, middleware, getUser) {
         }
         updates.push('name = ?');
         values.push(name);
+        renamedPlaylist = name;
       }
       if (owner && req.body.coverColor !== undefined) {
         if (!/^#[0-9a-f]{6}$/i.test(req.body.coverColor)) {
@@ -326,6 +444,14 @@ export function registerUserPlaylistRoutes(app, prefix, middleware, getUser) {
       if (updates.length) {
         await connection.execute(`UPDATE playlists SET ${updates.join(', ')} WHERE id = ?`, [...values, row.id]);
       }
+      if (renamedPlaylist !== null) {
+        await connection.execute(
+          `UPDATE user_playlist_plays
+           SET playlist_name = ?
+           WHERE playlist_id = ? AND playlist_type = 'manual'`,
+          [renamedPlaylist, row.id]
+        );
+      }
       await connection.commit();
       const updated = (await readData()).playlists.find(item => item.id === row.id);
       if (!updated) return res.status(500).json({ error: 'No se pudo recuperar la playlist actualizada' });
@@ -342,20 +468,87 @@ export function registerUserPlaylistRoutes(app, prefix, middleware, getUser) {
     if (!req.file) return res.status(400).json({ error: 'Imagen requerida' });
     const user = userFor(req);
     const pool = await getConnection();
-    const [rows] = await pool.execute('SELECT id, user_id FROM playlists WHERE id = ? LIMIT 1', [req.params.id]);
-    if (!rows[0] || String(rows[0].user_id) !== String(user.id)) return res.status(404).json({ error: 'Playlist no encontrada' });
-    const filename = `${req.params.id}.webp`;
-    const coverUrl = `/portadas/portadas_playlist/${encodeURIComponent(filename)}`;
+    const connection = await pool.getConnection();
+    let targetPath = null;
+    let previousCover = null;
+    let fileMayHaveChanged = false;
     try {
-      const webpBuffer = await convertImageToWebp(req.file.buffer, req.file.originalname);
+      await connection.beginTransaction();
+      const [rows] = await connection.execute(
+        `SELECT p.id, p.name, p.songs, p.cover_color, p.cover_url, p.user_id,
+                COALESCE(a.visibility, 'private') AS visibility
+         FROM playlists p LEFT JOIN playlist_access a ON a.playlist_id = p.id
+         WHERE p.id = ? LIMIT 1 FOR UPDATE`,
+        [req.params.id]
+      );
+      const row = rows[0];
+      if (!row || String(row.user_id) !== String(user.id)) {
+        await connection.rollback();
+        return res.status(404).json({ error: 'Playlist no encontrada' });
+      }
+
+      const currentRevision = playlistRevision({
+        id: row.id,
+        name: row.name,
+        songs: row.songs,
+        coverColor: row.cover_color,
+        coverUrl: row.cover_url,
+        visibility: row.visibility,
+      });
+      if (req.body.revision !== currentRevision) {
+        const latestPlaylist = await playlistFromCurrentRow(row);
+        await connection.rollback();
+        return res.status(409).json({
+          code: 'PLAYLIST_EDIT_CONFLICT',
+          error: req.body.revision
+            ? 'La playlist cambió desde que la abriste. Recarga la versión más reciente antes de guardar.'
+            : 'Recarga la playlist antes de editarla para evitar sobrescribir cambios de otra sesión.',
+          latestPlaylist,
+        });
+      }
+
+      let webpBuffer;
+      try {
+        webpBuffer = await convertImageToWebp(req.file.buffer, req.file.originalname);
+      } catch (error) {
+        console.error('[PLAYLIST] No se pudo convertir la portada a WebP:', error.message);
+        await connection.rollback();
+        return res.status(500).json({ error: 'No se pudo convertir la portada a WebP' });
+      }
+
+      const filename = `${req.params.id}.webp`;
+      const coverUrl = `/portadas/portadas_playlist/${encodeURIComponent(filename)}`;
+      targetPath = path.join(PLAYLIST_COVERS_DIR, filename);
       await fs.mkdir(PLAYLIST_COVERS_DIR, { recursive: true });
-      await fs.writeFile(path.join(PLAYLIST_COVERS_DIR, filename), webpBuffer);
+      previousCover = await fs.readFile(targetPath).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      fileMayHaveChanged = true;
+      await fs.writeFile(targetPath, webpBuffer);
+      await connection.execute('UPDATE playlists SET cover_url = ? WHERE id = ?', [coverUrl, req.params.id]);
+      await connection.commit();
+      res.json({
+        coverUrl,
+        revision: playlistRevision({
+          id: row.id,
+          name: row.name,
+          songs: row.songs,
+          coverColor: row.cover_color,
+          coverUrl,
+          visibility: row.visibility,
+        }),
+      });
     } catch (error) {
-      console.error('[PLAYLIST] No se pudo convertir la portada a WebP:', error.message);
-      return res.status(500).json({ error: 'No se pudo convertir la portada a WebP' });
+      await connection.rollback();
+      if (fileMayHaveChanged && targetPath) {
+        if (previousCover) await fs.writeFile(targetPath, previousCover).catch(() => {});
+        else await fs.rm(targetPath, { force: true }).catch(() => {});
+      }
+      throw error;
+    } finally {
+      connection.release();
     }
-    await pool.execute('UPDATE playlists SET cover_url = ? WHERE id = ?', [coverUrl, req.params.id]);
-    res.json({ coverUrl });
   }));
 
   app.post(`${prefix}/playlists/:id/share`, middleware, asyncRoute(async (req, res) => {

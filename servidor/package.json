@@ -11,6 +11,7 @@
     "web:build": "npm --prefix web run build"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "bcrypt": "^6.0.0",
     "chokidar": "^4.0.3",
     "cookie-parser": "^1.4.7",

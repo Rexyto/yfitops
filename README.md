@@ -38,13 +38,19 @@
 - Almacena usuarios, canciones, playlists y estadísticas en **MySQL**. El esquema de las tablas principales se prepara manualmente; el servidor solo crea tablas auxiliares.
 - `data/updates.json` es la única fuente de versiones, enlaces, hashes y notas. En el primer acceso migra los dos JSON antiguos y los retira después de verificar el documento nuevo.
 - JWT independiente por plataforma: `/api/` y `/pc/` (30 días), cookie `web_token` para `/web/` (3 días) y API key en `/bot/`.
-- Sistema de **logros** (100 de base, ampliables desde el panel web) y **estadísticas reales por usuario** (horas escuchadas, racha, canción/playlist más escuchada). Ver [Logros y estadísticas por usuario](#logros-y-estadísticas-por-usuario).
+- Sistema de **logros** (100 de base, ampliables desde el panel web) y estadísticas anuales presentadas mediante Wrapped. Las estadísticas personales no se exponen a usuarios normales; el panel superadmin conserva el total histórico y el total anual de cada cuenta.
 - **Rate limiting** por ruta, con un baneo progresivo específico para el login web y avisos previos para algunas rutas de reproducción. Ver [Protección anti-spam / rate limiting](#protección-anti-spam--rate-limiting).
-- Panel web React con zona pública, área de usuario y consola exclusiva de superadministración para playlists, biblioteca, usuarios, estadísticas, claves API, logros y versiones.
+- Panel web React con zona pública, área de usuario y consola exclusiva de superadministración para playlists, biblioteca, usuarios, estadísticas globales y de cuentas, claves API, logros y versiones.
 - Lectura paginada de playlists de carpeta heredadas durante la migración, playlists inteligentes basadas en favoritos/reproducciones, avisos públicos de servicio y seguimiento por ID de tareas administrativas.
 - Liveness/readiness separados, errores JSON normalizados y un `X-Request-Id` trazable en respuesta y logs.
 - Biblioteca de audio centralizada en `servidor/playlist/global/`; las playlists manuales guardan referencias a IDs y no duplican archivos. Al arrancar, los despliegues antiguos migran desde `servidor/canciones/` y consolidan las canciones de subcarpetas de `servidor/playlist/` en `global/`, verificando SHA-256 y retirando duplicados.
 - Perfiles, playlists manuales privadas/públicas, enlaces compartidos, colaboradores, favoritos e historial reciente (10 canciones) sincronizados por cuenta entre móvil, PC y TV.
+- Inicio de sesión QR desde PC/TV aprobado expresamente en Android; sesiones revocables por dispositivo y ubicación aproximada compartida solo con permiso del usuario.
+- Suspensión de cuentas, modo y programación de mantenimiento, permisos de YFitops Creators, carga de canciones a la biblioteca global y enlaces para compartir canciones individuales.
+- Los clientes incluyen control de conflictos de edición de playlists; Android añade un widget de reproducción y reglas locales para las descargas offline.
+- En Android, Buscar sincroniza en segundo plano y permite compartir canciones tanto desde los resultados como desde el menú de una playlist; Radio y el mini reproductor indican cuándo están preparando audio. El escaneo QR y la revocación de sesiones usan estados y diálogos propios de YFitops, y la sesión actual aparece identificada sin opción para revocarla.
+- PC vuelve al login cuando el servidor confirma con `401` que la sesión ha sido revocada, y su formulario de acceso usa un diseño compacto.
+- El modo de mantenimiento conserva el acceso de superadministrador; PC puede detectar y ofrecer compilaciones nuevas aunque se mantenga la misma versión visible.
 - Cada canción global conserva su género en MySQL; Buscar en Android y PC permite explorar por género y las búsquedas también encuentran coincidencias en ese campo.
 - Radio reproduce canciones aleatorias de la biblioteca global sin fin en PC, Android y Samsung TV; solicita la siguiente pista sin repetir la actual cuando el catálogo tiene alternativas.
 - Un enlace normal de playlist crea una copia virtual privada para cada usuario. Las invitaciones colaborativas usan un enlace distinto para compartir la playlist original con permiso de lectura o edición, sincronizando sus cambios entre dispositivos.
@@ -302,6 +308,8 @@ El esquema completo ya incluye la columna de género; las instalaciones existent
 | `bot_api_keys` | Claves de acceso para `/bot/*` |
 | `achievements`, `user_achievements` | Catálogo de logros y desbloqueos |
 | `user_listening_stats`, `user_daily_listening`, `user_song_plays`, `user_playlist_plays`, `user_play_history` | Estadísticas e historial por usuario |
+| `user_yearly_listening_stats`, `user_yearly_song_plays` | Escucha y ranking de canciones de Wrapped por usuario y año |
+| `wrapped_recaps`, `wrapped_release_schedule`, `wrapped_precompilations` | Resúmenes compartibles, programación/cancelación y snapshots/MP4 precompilados de Wrapped |
 | `smart_playlists` | Definiciones de playlists inteligentes |
 | `service_notices`, `service_notice_updates` | Avisos e historial de estado |
 | `admin_tasks` | Estados y resultados de tareas administrativas |
@@ -366,7 +374,7 @@ Al arrancar, sincroniza canciones y carpetas sin búsquedas externas de portadas
 
 ## Panel web de administración
 
-El panel web se compila desde `servidor/web` y se sirve junto con el backend. El inicio de sesión normal está en `/login` y lleva a todos los usuarios, incluidos los superadministradores, a su espacio personal en `/home`. La consola para superadministradores está en `/panel-admin`; sus rutas son `/panel-admin/playlists`, `/panel-admin/estadisticas`, `/panel-admin/usuarios`, `/panel-admin/apis`, `/panel-admin/logros`, `/panel-admin/versiones`, `/panel-admin/avisos` y `/panel-admin/tareas`. Cada vista se puede abrir directamente o recargar sin volver al resumen. El acceso desde el inicio de sesión normal no cambia el destino: para entrar en la consola hay que abrir el panel de administración. El servidor aplica la autorización de superadministrador también en las rutas API, no solo en la interfaz.
+El panel web se compila desde `servidor/web` y se sirve junto con el backend. El inicio de sesión normal está en `/login` y lleva a todos los usuarios, incluidos los superadministradores, a su espacio personal en `/home`. La consola para superadministradores está en `/panel-admin`; sus rutas incluyen `/panel-admin/playlists`, `/panel-admin/estadisticas`, `/panel-admin/usuarios`, `/panel-admin/apis`, `/panel-admin/logros`, `/panel-admin/wrapped`, `/panel-admin/versiones`, `/panel-admin/avisos` y `/panel-admin/tareas`. Cada vista se puede abrir directamente o recargar sin volver al resumen. El acceso desde el inicio de sesión normal no cambia el destino: para entrar en la consola hay que abrir el panel de administración. El servidor aplica la autorización de superadministrador también en las rutas API, no solo en la interfaz.
 
 La web pública incluye la página de estado (`/status`), con disponibilidad, avisos e historial de actualizaciones, además de la política de privacidad (`/privacy`) y los términos y condiciones (`/terms`). El contacto de privacidad se carga desde la variable `CONTACTO` de cada instalación; si no se configura, se muestra una dirección de ejemplo que el operador debe sustituir. El inicio ofrece acceso directo a la cuenta y al estado del servicio. El área autenticada muestra la foto de perfil sincronizada con la cuenta, capitaliza la primera letra del nombre y enlaza desde el logotipo a la portada pública; su pie incluye también privacidad y términos.
 
@@ -381,6 +389,13 @@ La consola incluye:
 - **Biblioteca global, playlists y colecciones heredadas**: el administrador puede editar/eliminar canciones globales, cambiar sus géneros y portadas; también puede renombrar y cambiar portadas de playlists, editar sus canciones y vincular una colección antigua a un usuario. Las pistas antiguas se consolidan en `playlist/global/` con verificación SHA-256; sus referencias, nombre y portada se conservan para que el usuario pueda guardar la playlist en su cuenta.
 - Desde cada entrada del panel se puede descargar un `.csv` con artista, nombre físico y géneros de cada MP3, en el orden de esa playlist; la biblioteca global sigue el mismo orden por título e ID que muestra el panel.
 - **Usuarios**, **estadísticas globales**, **claves API de bots**, **logros**, **versiones**, **avisos de estado** y **progreso de tareas**.
+- La ficha de cada usuario muestra el tiempo escuchado histórico (no se borra) y el tiempo del año Wrapped vigente (se elimina al caducar); las estadísticas globales de escucha también permanecen en el panel.
+- **Wrapped**: programa o cancela la publicación anual y su disponibilidad (mínimo 5 días y con caducidad máxima el 1 de enero siguiente), crea demos y precompila todos los MP4 desde la página Wrapped, de una cuenta a la vez. Cancelar desactiva los enlaces compartidos y elimina los precompilados; una programación cancelada no se precompila. Las confirmaciones del panel usan diálogos propios. El panel y la consola muestran la cuenta actual, fase y porcentaje del render, tiempo transcurrido y totales; el render cede tiempo al servidor para mantener la web receptiva. Se omiten cuentas sin actividad en ese año, se reemplaza el MP4 anterior y se sirve el snapshot exacto asociado al vídeo. Al caducar Wrapped se borran MP4, resúmenes compartidos y estadísticas anuales; el total histórico se conserva. La limpieza se ejecuta al iniciar y cada cinco minutos.
+- Los vídeos de Wrapped terminan con una tarjeta-resumen de 8 segundos: portada y datos de la canción más escuchada, top 5 de canciones y géneros, minutos escuchados y género principal. Se incluye en el mismo MP4 que ven PC, Android y los enlaces compartidos; no cambia el contrato de la API.
+- Los enlaces compartidos de Wrapped incluyen metadatos Open Graph y Twitter generados por el servidor. La miniatura PNG se renderiza con la misma tarjeta final del vídeo y usa una URL versionada para actualizar la caché social cuando cambian los datos.
+- Desde **Usuarios** se pueden suspender/reactivar cuentas y conceder/revocar permiso de Creator. La baja de cuenta requiere confirmación integrada y elimina los datos personales asociados; los enlaces de canción creados por esa cuenta también se revocan.
+- **Tareas → Mantenimiento** permite activar/desactivar el modo, indicar un motivo y programar un aviso. La fecha programada solo se anuncia; el servicio sigue disponible hasta que el administrador activa el mantenimiento.
+- **YFitops Creators** permite a las cuentas autorizadas subir audio con título, artistas, género y portada opcional; la canción se procesa y se añade a la biblioteca global.
 - La edición de metadatos de una canción de una colección puede volver a comprobar su portada si no tiene una asignada.
 
 Las portadas subidas desde el panel se convierten a WebP con `ffmpeg`. Para una playlist de carpeta se guardan dentro de su directorio; para una playlist manual o una canción, en `servidor/portadas/`. Las rutas de administración están documentadas en [`API_DOCUMENTATION.md`](./API_DOCUMENTATION.md).
@@ -434,7 +449,7 @@ yfitops/
 │       │   ├── SongsScreen.js
 │       │   ├── FavoritesScreen.js
 │       │   ├── PlaylistsScreen.js
-│       │   └── SettingsScreen.js  # Perfil, logros/estadísticas, apariencia, descargas (incluye almacenamiento) y créditos
+│       │   └── SettingsScreen.js  # Perfil, logros, apariencia, descargas (incluye almacenamiento) y créditos
 │       └── components/
 │           ├── Icon.js            # Iconos por emoji/texto (sin dependencias nativas de iconografía)
 │           ├── MarqueeText.js
@@ -469,8 +484,8 @@ yfitops/
 │   │   ├── covers.js           # Limpieza de metadatos, búsqueda externa, caché y guardado de portadas
 │   │   └── coverFiles.js       # Resolución segura de portadas y borrado de archivos sin referencias
 │   ├── routes/
-│   │   ├── api.js              # API móvil  → /api/*  (incluye logros y estadísticas personales)
-│   │   ├── pc.js                # API PC     → /pc/*  (incluye logros y estadísticas personales)
+│   │   ├── api.js              # API móvil  → /api/*  (logros; stats/me responde 403)
+│   │   ├── pc.js                # API PC     → /pc/*  (logros; stats/me responde 403)
 │   │   ├── web.js               # API web    → /web/* (incluye CRUD de logros y stats de usuario para admin)
 │   │   ├── bot.js               # API bot    → /bot/*
 │   │   ├── global.js            # Rutas públicas /health, /status
@@ -529,7 +544,7 @@ yfitops/
 │           ├── PlayerBar.jsx
 │           ├── PlayerModal.jsx
 │           ├── QueueView.jsx
-│           ├── ProfileView.jsx     # Perfil, estadísticas reales y catálogo de logros (100% dinámico, viene del servidor)
+│           ├── ProfileView.jsx     # Perfil y catálogo de logros (100% dinámico, viene del servidor)
 │           ├── AchievementToast.jsx # Notificación emergente al desbloquear un logro nuevo
 │           └── RateLimitWarningToast.jsx # Aviso amistoso cuando el servidor detecta que se están mandando peticiones muy seguido
 │
@@ -593,13 +608,14 @@ Esta carpeta se crea sola al arrancar el servidor (`fs.mkdir(DATA_DIR, { recursi
 
 **Resumen rápido:**
 - Instalación nueva: prepara el esquema MySQL de [Tablas de MySQL](#tablas-de-mysql), crea al menos un usuario y configura `updates.json` con enlaces y hashes de artefactos publicados. Si falta, se crea con valores por defecto.
+- Los APK y EXE referenciados por `updates.json` se sirven desde la carpeta raíz `versions/` bajo `/downloads/<nombre-de-archivo>`; publica allí los binarios versionados junto con sus metadatos.
 - Instalación antigua basada en JSON: el arranque no importa esos archivos. Conserva copias y planifica la importación de datos a MySQL antes de cambiar a esta versión.
 
 ---
 
 ## App de escritorio (Windows y Linux)
 
-La versión de escritorio en desarrollo es **v1.4.0** y se compila como instalador Windows. El artefacto versionado se publica en `servidor/web/public/downloads/yfitopspc-1.4.0.exe`; el enlace estable del servidor apunta a `servidor/web/public/downloads/yfitopspc.exe`. No está firmado digitalmente. Al desplegar, publica ambos instaladores y `updates.json` junto con el backend. El rediseño incluye una barra superior con búsqueda global y menú de cuenta, navegación lateral, Inicio con reproducciones recientes y playlists reales, y acceso a la biblioteca desde cualquier pantalla. Buscar permite alternar entre canciones, artistas y géneros, explorar cada catálogo y abrir sus canciones. Las playlists se muestran en tarjetas; sus opciones de gestión y las acciones de canción (cola, favoritos, añadir o quitar de playlists) se agrupan en menús de tres puntos que aparecen al pasar el cursor. El detalle de playlist incluye controles de reproducción, cola, descarga, búsqueda y edición según los permisos. Compartir playlist abre un diálogo propio con portada, URL y botón de copiar con confirmación visual. El avatar del menú de cuenta usa la foto de perfil compartida de la cuenta (`GET /pc/profile`, campo `avatarUrl`) y mantiene la inicial como alternativa si no hay foto. Al cargar el enlace compartido, la página intenta abrir automáticamente `yfitops://playlist/<token>`; Windows puede pedir permiso la primera vez y recordar la elección. El reproductor muestra qué otro dispositivo está sonando y permite pausar/reanudar o transferir la reproducción entre PC y móvil. La API incorpora el campo aditivo `genre` en las canciones y las rutas de estado/control de reproducción multidispositivo bajo `/api` y `/pc`; el estado es temporal en memoria y no requiere migración SQL.
+La versión de escritorio es **v1.5.7 (build 9)** y se compila como instalador Windows (`versions/yfitopspc-1.5.7.exe`, SHA-256 `A85419095D96171F120EB63D28078727FE75F4F2A94CAF164729177D8CA03C3D`). Wrapped usa una vista inmersiva sin barras laterales ni reproductor inferior, pausa la música de fondo para reproducir el MP4 con audio y deja solo **Compartir** y **Descargar** al terminar. Al desplegar, publica el instalador junto con `updates.json`; no está firmado digitalmente. La app incluye búsqueda global, navegación lateral, playlists con acciones de canción y enlaces para compartir y controles de reproducción entre dispositivos. Cuando Wrapped está disponible, aparece un aviso al iniciar sesión; al cerrarlo, se puede volver al vídeo desde Ajustes. El resumen contiene ocho escenas animadas y portadas en el ranking. La descarga de actualizaciones muestra velocidad, tiempo restante y progreso visual. La vista general de playlists ya no aparece; se conservan los accesos directos a detalles desde Inicio y la biblioteca lateral. Los códigos QR de PC y Samsung TV llevan el logo de YFitops en el centro. Si el servidor confirma con `401` que la sesión fue revocada, PC vuelve al login; los errores temporales no cierran la sesión. Los atajos globales y las reglas de descarga offline se configuran en Ajustes. Una actualización de parche se puede posponer sin volver a mostrar el aviso; los cambios de versión mayor o menor son obligatorios.
 
 La app de escritorio (`yfitopspc/`) es una aplicación **Electron + React** que vive justo al lado de `servidor/`, dentro de la misma ruta del proyecto. Se conecta al backend a través de las rutas `/pc/*` documentadas en [APIs](#apis).
 
@@ -761,11 +777,11 @@ sudo apt remove yfitops
 | `discordRpc.js` | Integración con Discord Rich Presence: muestra la canción que estás escuchando en tu perfil de Discord. |
 | `localData.js` | Todo lo que vive solo en el dispositivo: foto de perfil (nunca se sube al servidor), canciones y metadatos de playlists descargadas para offline, y gestión de esa caché. |
 | `autostart.js` | Registra o quita la app del arranque del sistema operativo (API nativa de Electron en Windows/macOS; archivo `.desktop` en `~/.config/autostart` en Linux). Activado por defecto la primera vez. |
-| `src/api.js` | Cliente HTTP hacia el backend, todo apuntando a `/pc/*` (login, canciones, favoritos, playlists, heartbeat con contexto de playlist, latencia, estado, logros y estadísticas personales). |
+| `src/api.js` | Cliente HTTP hacia el backend, todo apuntando a `/pc/*` (login, canciones, favoritos, playlists, heartbeat con contexto de playlist, latencia, estado y logros). |
 | `src/i18n/` | Diccionario de textos ES/EN y hook `useT()` para toda la interfaz (nombres de canciones/playlists nunca se traducen; los títulos/descripciones de los logros tampoco, porque vienen tal cual del servidor). |
 | `src/store/MusicStore.js` | Estado global de la app (zustand): sesión, reproductor de audio (con reproducción desde disco si la canción está descargada), cola de reproducción, favoritos, heartbeat cada 30s (con el contexto de playlist activo) y sincronización con Discord RPC. También guarda el catálogo de logros y las estadísticas del usuario, gestiona la cola de notificaciones de logros recién desbloqueados y el aviso de rate limit, y evita mandar un heartbeat duplicado al cambiar de canción. |
 | `src/store/SettingsStore.js` | Tema (11 colores), idioma, perfil remoto, conectividad, descargas offline/caché y autoarranque. Al completar una descarga offline reclama el logro "Modo Avión" en el servidor. |
-| `src/components/` | Vistas y componentes de la interfaz: login, sidebar, biblioteca, favoritos, colecciones, ajustes, barra y modal del reproductor, cola de reproducción, perfil (estadísticas + logros reales), el toast de logro desbloqueado y el aviso de rate limit. |
+| `src/components/` | Vistas y componentes de la interfaz: login, sidebar, biblioteca, favoritos, colecciones, ajustes, reproductor, cola de reproducción, perfil y logros. |
 
 ### Notas de la app de escritorio
 
@@ -774,13 +790,13 @@ sudo apt remove yfitops
 - La comprobación de versión (`/pc/version`) actualmente **no bloquea** el uso de la app si la versión local y la del servidor no coinciden; solo lo haría si se reactiva el bloqueo comentado en `App.jsx`.
 - La foto de perfil se sincroniza con la cuenta en el servidor; las descargas offline y el idioma/tema elegidos siguen siendo locales.
 - El indicador de "sin conexión" usa los eventos `online`/`offline` del navegador (Chromium embebido), sin necesidad de hacer polling al servidor.
-- Los **logros y estadísticas** (pestaña Perfil) sí se sincronizan con el servidor — es la única sección de esta lista que no es solo-local. Ver [Logros y estadísticas por usuario](#logros-y-estadísticas-por-usuario).
+- Los **logros** se sincronizan con el servidor. Las estadísticas personales se presentan con Wrapped; los datos históricos se mantienen en el servidor para administración.
 
 ---
 
 ## App de Samsung TV (Tizen)
 
-La versión local de la app TV es **v1.3.0**. No tiene API de versiones/changelog ni mecanismo de actualización remota; se actualiza al empaquetar e instalar un `.wgt`. No hay un paquete Tizen firmado/publicado: `config.xml` todavía contiene el identificador de certificado de ejemplo, que debe sustituirse por el del perfil Samsung antes de empaquetar y distribuir.
+La versión local de la app TV es **v1.4.1** (código actualizado, sin recompilar en esta publicación). No tiene API de versiones/changelog ni mecanismo de actualización remota; se actualiza al empaquetar e instalar un `.wgt`. No hay un paquete Tizen firmado/publicado: `config.xml` todavía contiene el identificador de certificado de ejemplo, que debe sustituirse por el del perfil Samsung antes de empaquetar y distribuir.
 
 La app de Samsung Smart TV (`yfitops-samsungtv/`) es un puerto de la app de escritorio adaptado a **Tizen** (el sistema de las Smart TV de Samsung). A diferencia de `yfitopspc/`, aquí **no hay Electron ni proceso Node**: es una app web pura (React + webpack) que corre dentro del navegador Tizen integrado en la TV, empaquetada como `.wgt`. Se conecta al mismo backend, por las mismas rutas `/pc/*`.
 
@@ -800,6 +816,7 @@ Y se ha añadido:
 - **Navegación espacial con el mando** (`tv/tvNavigation.js`): las flechas mueven el foco entre botones, filas de canciones, tarjetas, etc.; "OK/Enter" activa lo enfocado.
 - **Tecla Atrás/Volver del mando** (`tv/backStack.js`): cierra el reproductor grande, la cola o el editor de canción, o vuelve de una colección a la lista; si no hay nada abierto, cierra la app.
 - **Botones multimedia del mando** (play/pausa/siguiente/anterior, si el mando los tiene), enganchados directamente a la reproducción.
+- Inicio de sesión con contraseña o QR, aprobación desde Android, y avisos/pantalla de bloqueo para mantenimiento activo o programado.
 - **`tv/tvBridge.js`**: sustituye a `window.electronAPI` (que en PC expone `preload.js`) por una versión que guarda sesión y foto de perfil en `localStorage` en vez de en disco, ya que aquí no hay proceso Electron que escriba archivos.
 
 > Todavía no incorpora la pestaña de logros/estadísticas de la app de PC; sigue usando `/pc/*` solo para lo de siempre (login, canciones, favoritos, playlists, heartbeat básico).
@@ -893,15 +910,15 @@ La app queda instalada y lista para abrirse desde el menú **Apps** de la TV. Pa
 
 La app móvil (`yfitops-android/`) es una aplicación **Expo + React Native** que vive junto a `servidor/` y `yfitopspc/`, dentro de la misma ruta del proyecto. Se conecta al backend a través de las rutas `/api/*` documentadas en [APIs](#apis) y en [`API_DOCUMENTATION.md`](./API_DOCUMENTATION.md).
 
-La versión Android **v1.5.0 (versionCode 15)** conserva la navegación inferior de cinco acciones —Inicio, Buscar, Tu biblioteca, Perfil y Crear— con pantallas oscuras inspiradas en Spotify. Buscar mantiene un historial local de hasta 10 entradas: términos y canciones reproducibles con acciones de favorito y playlist. Artistas abre una pantalla propia con búsqueda y navegación de vuelta; los resultados de canciones aparecen antes que los artistas y priorizan títulos exactos. El filtrado se retrasa brevemente mientras se escribe, reutiliza campos normalizados y evita agrupar artistas hasta que hace falta. Perfil muestra la cuenta, biografía y estadísticas, mientras que Privacidad conserva los controles de visibilidad y estadísticas compartidas. La playlist Favoritos permite añadir canciones a la cola sin interrumpir la playlist activa. Los iconos se empaquetan como fuente nativa y ya no se muestra el contador de usuarios conectados. Los avatares se sincronizan con la cuenta y las subidas reemplazan la imagen anterior sin conservar caché vieja. El APK versionado está en `versions/Yfitops-android_1.5.0.apk`; las descargas estables y versionadas están en `servidor/web/public/downloads/` y `servidor/web/dist/downloads/`. Su SHA-256 se registra en `servidor/data/updates.json`.
+La versión de código Android es **v1.6.7 (versionCode 27)** (APK `versions/yfitopsapp-1.6.7.apk`, SHA-256 `ECC308277A02C80B125755AD3329F237FBCA29AD24D94FE61D6CE46F2658D6C0`). Wrapped se muestra a pantalla completa, oculta la navegación y el mini reproductor de la app, pausa la música de fondo y restaura la interfaz al salir con Atrás. El MP4 renderizado a 30 fps conserva el audio y al terminar deja solo **Compartir** y **Descargar**; la descarga se guarda en la galería. Durante la generación y descarga, la app indica el progreso y muestra las fases de recopilación de canciones y portadas, render y finalización. También deja un único botón para buscar actualizaciones. La app conserva cinco acciones inferiores —Inicio, Buscar, Tu biblioteca, Perfil y Crear— con iconos vectoriales independientes de fuentes de iconos. El mini reproductor solo aparece cuando hay una canción válida, muestra el progreso al iniciar y permite transferir una pista remota al móvil. Buscar sincroniza automáticamente, conserva un historial local de hasta 10 entradas y permite compartir canciones desde los resultados; el menú de tres puntos de una playlist también incluye compartir canción. Artistas abre una pantalla propia con búsqueda y navegación de vuelta; los resultados de canciones aparecen antes que los artistas y priorizan títulos exactos. Perfil conserva la cuenta y biografía, y ya no expone estadísticas personales; esas estadísticas se descubren con Wrapped. **Ajustes → Seguridad** permite escanear un QR y muestra dentro de YFitops el progreso y el resultado de aprobación; lista sesiones activas y ubicación aproximada opcional, ocultando las sesiones revocadas. La sesión actual se llama «Tu móvil» y no se puede revocar; las sesiones cerradas se actualizan en la lista y la confirmación usa un diálogo propio. El widget de inicio muestra pista/estado y controles básicos, sin polling de red; también presenta estados de sesión cerrada o sin conexión. Las reglas de descargas permiten Wi‑Fi exclusivo, limitar canciones por playlist y guardar automáticamente las nuevas pistas de playlists descargadas. La política de contraseña para contraseñas nuevas es de 8 a 20 caracteres.
 
 Ofrece 11 temas de color, interfaz en ES/EN, descargas offline y foto de perfil. El tema oscuro usa superficies y acentos verdes inspirados en Spotify. La única diferencia real de plataforma es que no tiene sentido un "inicio con el sistema" en un móvil, así que esa función no existe aquí.
 
-Incluye logros y estadísticas reales (ver [Logros y estadísticas por usuario](#logros-y-estadísticas-por-usuario)); las estadísticas aparecen en Perfil y los ajustes de cuenta quedan en una pantalla separada.
+Incluye logros sincronizados. Las estadísticas personales no aparecen en Android, PC, TV ni en la web para usuarios normales; Wrapped presenta los datos anuales cuando está disponible. El panel superadmin conserva las estadísticas globales y el total histórico/anual por cuenta.
 
 En Android, la reproducción usa **React Native Track Player** y su servicio nativo, registrado en `index.js` y atendido por `src/services/MusicService.js`. Al seleccionar una canción, la barra del reproductor actualiza de inmediato la canción y el control pasa a pausa mientras se prepara la pista; la app inicia el audio sin esperar a preparar las siguientes canciones de la cola, que se agregan en segundo plano. La sesión multimedia nativa publica metadatos y portada junto con los controles de anterior, reproducir/pausar y siguiente; Android determina el aspecto de la notificación, que puede variar según versión y fabricante. Esto mantiene los controles en la notificación y pantalla bloqueada, y permite continuar la cola con la pantalla apagada. La cola visible contiene las canciones añadidas manualmente; la playlist completa no se copia como si fuera la cola. El reproductor expandido permite arrastrar la barra para buscar otra posición y sincroniza el seek con el reproductor nativo. iOS conserva la implementación basada en `expo-av`.
 
-Ajustes reúne privacidad, vinculación de Spotify, logros, apariencia, descargas offline (incluido el uso de almacenamiento), créditos y la información de la aplicación. Perfil muestra el avatar sincronizado, la biografía, las estadísticas y el resumen de actividad. Privacidad controla si el perfil es público y si comparte estadísticas. Las descargas y su espacio ocupado se gestionan desde la sección de canciones offline.
+Ajustes reúne privacidad, vinculación de Spotify, logros, apariencia, descargas offline, Seguridad y la información de la aplicación. Las actualizaciones de parche pueden cancelarse y quedan señaladas en Ajustes → Versión sin volver a interrumpir el uso; una actualización mayor o menor se exige para continuar.
 
 ### Requisitos
 
@@ -948,7 +965,7 @@ El perfil `preview` (definido en `eas.json`) genera directamente un **`.apk`** i
 }
 ```
 
-Cuando termina (se compila en los servidores de Expo, no en tu máquina), la terminal te da un enlace de descarga directo del `.apk`. Súbelo a donde tengas alojado el resto de instaladores y actualiza el campo `apkUrl` de `servidor/data/updates.json` para que la app avise sola de la actualización.
+Cuando termina (se compila en los servidores de Expo, no en tu máquina), la terminal te da un enlace de descarga directo del `.apk`. Copia el artefacto a `versions/` con un nombre versionado, verifica su SHA-256 y actualiza `apkUrl` y `apkSha256` en `servidor/data/updates.json` para que el servidor lo publique bajo `/downloads/` y la app avise de la actualización.
 
 **Perfiles disponibles en `eas.json`:**
 
@@ -971,9 +988,9 @@ En Windows también puedes compilar el APK de release con Gradle desde `yfitops-
 
 La pantalla Ajustes de Android permite comprobar la versión, leer las notas y descargar el APK con progreso/cancelación. Antes de ofrecer instalación comprueba el SHA-256 cuando está publicado, el package ID, la versión y la firma. La instalación siempre se entrega al instalador oficial de Android: si hace falta, la app explica y abre la configuración de permiso para instalar apps desconocidas, y Android muestra su confirmación. No hay instalación silenciosa.
 
-El APK de Android usa `com.musicapp`, `versionName` 1.5.0 y `versionCode` 15; su SHA-256 y metadatos de actualización se registran en `servidor/data/updates.json`. La configuración usa `android/app/debug.keystore`, el certificado Android Debug estándar (SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`), que es conocido y no ofrece una identidad privada.
+El APK de Android está en `versions/yfitopsapp-1.6.7.apk`; usa `com.musicapp`, `versionName` 1.6.7 y `versionCode` 27. Su SHA-256 se registra tras compilarlo en `servidor/data/updates.json`. La configuración usa `android/app/debug.keystore`, el certificado Android Debug estándar (SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`), que es conocido y no ofrece una identidad privada.
 
-Para futuras publicaciones, conserva `com.musicapp`, usa una firma compatible con la instalación actual y aumenta `versionCode` por encima de 15. Publica el APK por HTTPS, calcula su SHA-256 y actualiza `servidor/data/updates.json` con los datos Android (`version`, `versionCode`, `packageName`, `apkUrl`, `apkSha256` y `notes`) y PC (`pc`). La TV no usa este sistema de actualizaciones. No apuntes los metadatos a un artefacto que no se haya compilado y verificado. El panel de administración lee y guarda el mismo documento mediante `/web/updates`.
+Para futuras publicaciones, conserva `com.musicapp`, usa una firma compatible con la instalación actual y aumenta `versionCode` por encima de 27. Publica el APK por HTTPS, calcula su SHA-256 y actualiza `servidor/data/updates.json` con los datos Android (`version`, `versionCode`, `packageName`, `apkUrl`, `apkSha256` y `notes`) y PC (`pc`). En PC, aumenta `buildNumber` para revisiones del ejecutable sin cambio de versión semántica; la actual es `1.5.7` (build `9`). La TV está en versión de código `1.4.1`; no se compiló en esta actualización y no usa este sistema de actualizaciones. No apuntes los metadatos a un artefacto que no se haya compilado y verificado. El panel de administración lee y guarda el mismo documento mediante `/web/updates`.
 
 La distribución fuera de Google Play requiere que los usuarios autoricen explícitamente la instalación desde esa fuente y confirmen cada actualización. La distribución mediante Google Play está sujeta a las políticas de Play y puede requerir usar el flujo de actualización de Play en lugar del actualizador integrado.
 
@@ -981,7 +998,7 @@ El actualizador iniciado desde Ajustes consulta `/api/version` y muestra la info
 
 ### Navegación, búsqueda y biblioteca en Android
 
-La barra inferior contiene **Inicio**, **Buscar**, **Tu biblioteca**, **Perfil** y **Crear**. Las pantallas visitadas se conservan montadas al cambiar de pestaña; los iconos Ionicons se empaquetan como fuente nativa para que siempre se vean y animan suavemente el estado activo. Buscar mantiene visible la lupa y, sin una consulta, muestra el historial local de hasta 10 entradas y las categorías de exploración **Artistas** y **Géneros**. Géneros agrupa el catálogo por las etiquetas guardadas en cada canción; al abrir uno, muestra sus canciones y permite reproducirlas. El historial conserva tanto consultas como canciones reproducibles; cada canción permite reproducir, marcar como favorita o añadir a una playlist. Artistas abre una pantalla con buscador y botón para volver a Buscar. Las consultas muestran primero canciones, con coincidencias exactas de título antes, y después los artistas vinculados a las canciones encontradas; así, buscar “Believer” puede devolver “Imagine Dragons” aunque el nombre del artista no coincida con la consulta. La lista de Artistas incluye todo el catálogo disponible; al abrir uno aparecen sus canciones. Tu biblioteca muestra las playlists de la cuenta en formato de lista o cuadrícula y permite filtrar las descargadas. La pestaña **Perfil** abre el perfil y las estadísticas; el botón **Ajustes** abre preferencias, privacidad, Spotify, descargas y el resto de opciones. Ya no se muestra el contador de usuarios conectados.
+La barra inferior contiene **Inicio**, **Buscar**, **Tu biblioteca**, **Perfil** y **Crear**. Las pantallas visitadas se conservan montadas al cambiar de pestaña; los iconos Ionicons se empaquetan como fuente nativa para que siempre se vean y animan suavemente el estado activo. Buscar mantiene visible la lupa y, sin una consulta, muestra el historial local de hasta 10 entradas y las categorías de exploración **Artistas** y **Géneros**. Géneros agrupa el catálogo por las etiquetas guardadas en cada canción; al abrir uno, muestra sus canciones y permite reproducirlas. El historial conserva tanto consultas como canciones reproducibles; cada canción permite reproducir, marcar como favorita o añadir a una playlist. Artistas abre una pantalla con buscador y botón para volver a Buscar. Las consultas muestran primero canciones, con coincidencias exactas de título antes, y después los artistas vinculados a las canciones encontradas; así, buscar “Believer” puede devolver “Imagine Dragons” aunque el nombre del artista no coincida con la consulta. La lista de Artistas incluye todo el catálogo disponible; al abrir uno aparecen sus canciones. Tu biblioteca muestra las playlists de la cuenta en formato de lista o cuadrícula y permite filtrar las descargadas. La pestaña **Perfil** abre el perfil, sin estadísticas personales; el botón **Ajustes** abre preferencias, privacidad, Spotify, descargas y el resto de opciones. Ya no se muestra el contador de usuarios conectados.
 
 **Canciones que te gustan** es una playlist virtual, privada por cuenta y no editable como una playlist normal: su contenido refleja automáticamente los IDs de `/api/favorites` y solo cambia al añadir o quitar favoritos. El control verde con **+** indica que una canción está en favoritos; al volver a pulsarlo se quita. No se crea una fila en `playlists`, no se comparte ni se puede renombrar o borrar. Los endpoints de favoritos existentes siguen siendo el único contrato de API necesario para esta función.
 
@@ -989,7 +1006,7 @@ Las playlists manuales y las compartidas siguen disponibles; las antiguas carpet
 
 Los enlaces `https://yfitops.duckdns.org/share/playlist/<token>` abren directamente la playlist en Android cuando Android verifica el dominio y la firma de la app. Si la solicitud llega al servidor desde Android y la verificación no ha abierto la app, el servidor redirige al intent `yfitops://` con fallback a `/web-share/playlist/<token>`. En PC, la página intenta abrir automáticamente el protocolo `yfitops://`; el navegador puede pedir permiso la primera vez y recordar la elección. `/web-share/playlist/<token>` muestra la página web sin intentar abrir la app.
 
-El detalle de una playlist muestra portada/collage, foto de perfil del propietario y colaboradores, privacidad, duración, reproducción aleatoria, descarga, compartir y búsqueda. El menú de opciones permite editar, renombrar, cambiar la portada o privacidad, gestionar colaboradores, añadir la playlist a otra y eliminarla. Cada canción ofrece un control verde de favoritos junto al menú de opciones y permite quitarla de la playlist cuando el usuario tiene permiso. El reproductor a pantalla completa ya no ofrece cambiar la portada de una canción.
+El detalle de una playlist muestra portada/collage, foto de perfil del propietario y colaboradores, privacidad, duración, reproducción aleatoria, descarga, compartir y búsqueda. El menú de opciones permite editar, renombrar, cambiar la portada o privacidad, gestionar colaboradores, añadir la playlist a otra y eliminarla. Cada canción ofrece un control verde de favoritos y un menú de opciones desde el que se puede compartir o quitarla de la playlist cuando el usuario tiene permiso. El reproductor a pantalla completa ya no ofrece cambiar la portada de una canción.
 
 Las playlists inteligentes se consultan y administran con `GET/POST /api/smart-playlists` y `GET/PUT/DELETE /api/smart-playlists/:id`. Las canciones se cargan desde `/api/smart-playlists/:id/songs` con paginación y búsqueda. Las reglas se combinan con semántica AND y pueden usar favoritos, reproducciones recientes (`days`), más reproducidas (`minPlays`) y no reproducidas recientemente (`days`). Se configuran el límite (1–500), el campo de orden (`title`, `artist`, `addedAt`, `recentlyPlayed` o `playCount`) y la dirección (`asc`/`desc`). El servidor recalcula el resultado al solicitar canciones.
 
@@ -1006,7 +1023,7 @@ Sin conexión, Android muestra los metadatos y resultados de playlists inteligen
 | `src/services/MusicService.js` | Atiende acciones de reproducción remota (play/pausa/anterior/siguiente/seek) desde la sesión multimedia nativa y limpia entradas consumidas de la cola manual. |
 | `src/services/MusicNotification.js` | Helpers antiguos basados en Expo Notifications; los controles actuales de reproducción Android los proporciona Track Player. |
 | `patches/react-native-track-player+4.1.2.patch` | Ajuste local aplicado durante `npm install` con `patch-package`. |
-| `src/context/MusicContext.js` | Estado global de reproducción y cola: usa Track Player nativo en Android y `expo-av` en iOS, sincroniza favoritos, playlists, perfil e historial, y gestiona heartbeat, seek, reproducción offline, logros y estadísticas. |
+| `src/context/MusicContext.js` | Estado global de reproducción y cola: usa Track Player nativo en Android y `expo-av` en iOS, sincroniza favoritos, playlists, perfil e historial, y gestiona heartbeat, seek, reproducción offline y logros. |
 | `src/context/SettingsContext.js` | Tema (11 colores), idioma, selección temporal local de imágenes, conectividad (`@react-native-community/netinfo`) y descargas offline/caché. El avatar se sincroniza por cuenta y se convierte a WebP en el servidor; las fotos nuevas reemplazan las anteriores y evitan la caché con una URL versionada. |
 | `src/theme.js` | Las 11 paletas de color disponibles en Android. |
 | `src/i18n/` | Textos ES/EN de toda la interfaz (incluye logros/estadísticas). |
@@ -1014,7 +1031,7 @@ Sin conexión, Android muestra los metadatos y resultados de playlists inteligen
 | `src/screens/HomeScreen.js` | Inicio con accesos rápidos, reproducciones recientes y playlists de la cuenta. |
 | `src/components/ProfileAvatarButton.js` | Avatar de perfil reutilizado en las cabeceras móviles. |
 | `src/utils/mediaUrl.js` | Normaliza URLs y rutas locales de audio/portadas para streaming y descargas. |
-| `src/screens/` | Pantallas de login, Inicio, Buscar, Biblioteca, la playlist privada de favoritos y Perfil/Ajustes (logros, estadísticas, apariencia, descargas offline y créditos). |
+| `src/screens/` | Pantallas de login, Inicio, Buscar, Biblioteca, la playlist privada de favoritos y Perfil/Ajustes (logros, apariencia, descargas offline y créditos). |
 | `src/components/` | Barra y modal del reproductor con seek y cola manual, fila de canción, marquesina, iconos, toasts de logros y aviso de rate limit. |
 
 ### Notas de la app móvil
@@ -1023,7 +1040,7 @@ Sin conexión, Android muestra los metadatos y resultados de playlists inteligen
 - El reproductor comprueba primero si la canción está descargada en disco antes de hacer streaming; si no lo está, sigue funcionando igual que siempre mientras haya conexión.
 - En Android, Track Player mantiene la reproducción y los controles de medios del sistema en segundo plano/pantalla bloqueada. La disponibilidad del servicio no garantiza que el sistema permita reproducir automáticamente tras reiniciar el teléfono; Android puede aplicar restricciones de batería y ejecución en segundo plano.
 - El indicador de "sin conexión" usa `@react-native-community/netinfo`, que reacciona a cambios de red en tiempo real sin necesidad de peticiones de comprobación.
-- Los **logros y estadísticas** sí se sincronizan con el servidor; las preferencias de apariencia, idioma y las descargas offline son locales. Ver [Logros y estadísticas por usuario](#logros-y-estadísticas-por-usuario).
+- Los **logros** sí se sincronizan con el servidor; las preferencias de apariencia, idioma y las descargas offline son locales. Las estadísticas personales se presentan con Wrapped.
 
 ---
 
@@ -1050,11 +1067,13 @@ Android y PC sincronizan el dispositivo activo mediante `GET /api/playback` o `G
 
 ### Contraseñas temporales y rendimiento
 
-Desde el panel se crean usuarios indicando solo su nombre; el servidor genera una clave temporal aleatoria y la muestra una sola vez. El botón de restablecimiento hace lo mismo e invalida las sesiones existentes. La persona debe cambiar la clave antes de usar cualquiera de las tres apps. La contraseña nueva requiere 12–128 caracteres, no admite espacios, exige 3 de 4 grupos (minúsculas, mayúsculas, números y símbolos), y debe confirmarse; el formulario permite mostrarla u ocultarla.
+Desde el panel se crean usuarios indicando solo su nombre; el servidor genera una clave temporal aleatoria y la muestra una sola vez. El botón de restablecimiento hace lo mismo e invalida las sesiones existentes. La persona debe cambiar la clave antes de usar cualquiera de las tres apps. La contraseña nueva requiere entre 8 y 20 caracteres, no admite espacios, exige 3 de 4 grupos (minúsculas, mayúsculas, números y símbolos), y debe confirmarse; el formulario permite mostrarla u ocultarla.
 
 La eliminación de una cuenta requiere una confirmación integrada en el panel y borra sus playlists, favoritos, historial, estadísticas, logros, perfil y datos de colaboración asociados. También intenta eliminar su foto y portadas propias. Un administrador no puede eliminar la cuenta con la que tiene la sesión abierta. La política de privacidad explica que las solicitudes de baja se tramitan con quien administra la instalación.
 
 La sección **Estadísticas → Tiempos de uso y rendimiento** muestra subidas (solicitud completa del panel), descargas de audio (respuesta del servidor) y tiempo hasta empezar a escuchar (medido por Android, PC y TV). Las muestras se agrupan por día/plataforma y se eliminan al arrancar y cada hora cuando superan 30 días; no guardan usuario, IP ni canción. También existe una vista de 7 días.
+
+Las URLs de reproducción de Android, PC y TV incluyen la marca `yfitops_client` para que el servidor registre correctamente su plataforma. También se admite `X-YFitops-Client` y existe una clasificación de respaldo mediante el User-Agent: los navegadores reconocidos se registran como Panel web. Las plataformas válidas son Android, PC, TV, Panel web y Otros / no identificado. Una petición directa o histórica que no puede reconocerse aparece en esa última categoría; no significa que exista una cuarta aplicación YFitops ni cambia automáticamente las muestras anteriores.
 
 Las mediciones se guardan en `performance_metrics`. Las migraciones aditivas en `servidor/migrations/` crean esa tabla y agregan las columnas de sesión al iniciar. Al editar título, artista o álbum de un MP3 desde el panel, se actualizan sus etiquetas ID3 y el nombre físico pasa a `artista - título.mp3` (o `título.mp3` si no hay artista). El servidor evita sobrescribir archivos y actualiza `filename` y `url` en el catálogo, las playlists y sus referencias JSON; si la transacción falla, intenta restaurar el archivo y sus etiquetas.
 
@@ -1064,7 +1083,7 @@ Las mediciones se guardan en `performance_metrics`. Las migraciones aditivas en 
 
 ## Logros y estadísticas por usuario
 
-Cada usuario tiene un catálogo de **logros** (100 de base) y unas **estadísticas de escucha reales**, calculadas por el servidor a partir del historial de reproducción, nada mockeado ni hardcodeado en los clientes. No se ha tocado el comportamiento de nada que ya existía: todo esto es aditivo, y los clientes antiguos que no manden los campos nuevos siguen funcionando exactamente igual que antes.
+Cada usuario tiene un catálogo de **logros** (100 de base), calculados por el servidor a partir del historial de reproducción. Las estadísticas detalladas se muestran como parte de Wrapped y no se exponen a usuarios normales; el panel superadmin conserva las vistas global y por cuenta.
 
 ### Vincular usuarios ya existentes
 
@@ -1073,7 +1092,7 @@ Para las tablas auxiliares de logros/estadísticas no hace falta transformar IDs
 - Hacen login (`/api/login`, `/pc/login`): se evalúan sus logros por primera vez (verá los que ya cumple, por ejemplo por antigüedad de cuenta).
 - Mandan un heartbeat reproduciendo algo: se crea su fila en `user_listening_stats` (con `INSERT ... ON DUPLICATE KEY UPDATE`, no hace falta crearla a mano antes).
 
-En cuanto se actualiza el servidor y un usuario existente abre la app y reproduce una canción, sus estadísticas y logros empiezan a contar desde cero de forma transparente. No hay errores ni huecos por usuarios "no migrados": simplemente no tienen filas todavía en las tablas nuevas hasta su primera reproducción, y las consultas devuelven 0 / `null` para esos casos (todas las lecturas de `lib/userStats.js` tienen su valor por defecto).
+Los logros se evalúan al iniciar sesión y durante las acciones que actualizan sus métricas. El total histórico de escucha se mantiene en `user_listening_stats`; las tablas anuales de Wrapped se crean o actualizan mientras ese Wrapped no haya caducado y se eliminan al expirar. Las rutas personales de estadísticas responden `403`; la lectura detallada queda limitada al panel superadmin y a Wrapped.
 
 ### Sistema de logros
 
@@ -1118,21 +1137,7 @@ Seguridad ante condiciones de carrera: si dos peticiones del mismo usuario llega
 
 ### Estadísticas por usuario
 
-`GET /api/stats/me` (y su equivalente `GET /pc/stats/me`) devuelve:
-
-```json
-{
-  "totalListeningSeconds": 12345,
-  "totalHours": 3.4,
-  "totalSongsPlayed": 210,
-  "currentStreak": 5,
-  "dailyListening": [{ "date": "2026-07-01", "seconds": 1800 }],
-  "mostPlayedSong": { "id": "...", "title": "...", "artist": "...", "playCount": 42 },
-  "mostPlayedPlaylist": { "id": "...", "type": "manual", "name": "...", "playCount": 12 },
-  "mostPlayedArtist": { "name": "...", "playCount": 80 },
-  "mostPlayedGenre": { "name": "...", "playCount": 120 }
-}
-```
+`GET /api/stats/me` y `GET /pc/stats/me` se conservan por compatibilidad y responden `403`; las estadísticas personales se presentan mediante Wrapped.
 
 Notas de implementación:
 
@@ -1183,17 +1188,17 @@ Todos siguen el mismo esquema de autenticación que el resto de rutas de su pref
 |---|---|
 | `GET /api/achievements` | Catálogo completo de logros activos con el estado de desbloqueo y el progreso actual del usuario autenticado |
 | `POST /api/achievements/:id/claim` | Reclama un logro `client_reported` |
-| `GET /api/stats/me` | Estadísticas personales: escucha diaria, racha y canción, playlist virtual, artista y género más escuchados |
+| `GET /api/stats/me` | Compatibilidad: responde `403`; las estadísticas personales se muestran mediante Wrapped |
 | `GET /pc/achievements` | Igual que `/api/achievements` pero para la app de PC |
 | `POST /pc/achievements/:id/claim` | Igual que `/api/achievements/:id/claim` pero para PC |
-| `GET /pc/stats/me` | Igual que `/api/stats/me` para PC |
+| `GET /pc/stats/me` | Compatibilidad: responde `403`; las estadísticas personales se muestran mediante Wrapped |
 | `GET /web/achievements` | Ver el catálogo completo (incluye logros inactivos), para el panel de admin |
 | `POST /web/achievements` | Crear un logro nuevo (requiere `superadmin`) |
 | `PUT /web/achievements/:id` | Editar un logro: icono, título, descripción, métrica, umbral, activo... (requiere `superadmin`) |
 | `DELETE /web/achievements/:id` | Borrar un logro del catálogo (requiere `superadmin`) |
-| `GET /web/users/:id/stats` | Ver desde el panel las estadísticas y el número de logros de un usuario concreto (soporte/administración) |
+| `GET /web/users/:id/stats` | Estadísticas históricas y del año Wrapped actual, más progreso de logros; requiere `superadmin` |
 
-Actualmente esto está implementado en el **servidor**, en la **app de PC** (`ProfileView.jsx` + `AchievementToast.jsx`) y en la **app móvil Android** (sección "Logros y estadísticas" de `SettingsScreen.js` + `AchievementToast.js`); Samsung TV sigue sin esta pantalla, ver las notas de su sección más arriba.
+Los logros se sincronizan en el servidor, PC y Android. Las métricas personales se usan para Wrapped y no se muestran a cuentas normales en ninguna plataforma; el panel superadmin conserva el total histórico y el dato del año actual.
 
 ---
 
@@ -1243,7 +1248,6 @@ Aviso amistoso antes del límite: `heartbeatLimiter`, `apiLimiter` y `pcLimiter`
 El servidor conserva `/Colection/` como alias de lectura para URLs antiguas. La carpeta reservada `global/` no se publica como playlist; las canciones se descubren desde la pantalla **Buscar** (título, artista o álbum) y las playlists propias guardan referencias a sus IDs. **Colecciones** muestra únicamente las playlists manuales e inteligentes del usuario. Si falta un archivo multimedia o un APK, responde 404 en lugar de devolver el HTML de la web como si el archivo existiera.
 
 La sincronización manual de la biblioteca requiere una sesión de superadministrador en el panel web; no está permitida desde las cuentas de usuario.
-
 
 ---
 

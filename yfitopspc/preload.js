@@ -21,6 +21,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setSession:   (token, user)    => ipcRenderer.invoke('set-session', token, user),
   clearSession: ()               => ipcRenderer.invoke('clear-session'),
   getAppVersion: ()              => ipcRenderer.invoke('get-app-version'),
+  getAppBuildNumber: ()           => ipcRenderer.invoke('get-app-build-number'),
+  getDeviceName: ()              => ipcRenderer.invoke('get-device-name'),
+  getNetworkType: ()             => ipcRenderer.invoke('get-network-type'),
+  setGlobalPlaybackShortcuts: shortcuts => ipcRenderer.invoke('set-global-playback-shortcuts', shortcuts),
+  onGlobalPlaybackShortcut: callback => {
+    const listener = (_, action) => callback(action);
+    ipcRenderer.on('global-playback-shortcut', listener);
+    return () => ipcRenderer.removeListener('global-playback-shortcut', listener);
+  },
   openExternal: (url)            => ipcRenderer.invoke('open-external', url),
   writeClipboardText: text       => ipcRenderer.invoke('clipboard-write-text', text),
   downloadInstallUpdate: (url, sha256) => ipcRenderer.invoke('download-install-update', url, sha256),

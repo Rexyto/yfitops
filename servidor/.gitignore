@@ -7,3 +7,4 @@ portadas/**
 !portadas/.gitkeep
 data/**
 !data/.gitkeep
+data/wrapped-videos/

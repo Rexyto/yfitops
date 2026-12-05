@@ -19,6 +19,9 @@ const [
   { migrateLegacySongFiles },
   { syncPlaylistDir, watchCanciones, watchPlaylistDir },
   { initializeDatabase },
+  { finalizeCompletedWrappedYears, cleanupExpiredWrappedYears, deleteExpiredWrappedPrecompilations, getUpcomingWrappedReleases },
+  { removeExpiredPrecompiledWrappedVideos },
+  { startAdminTask },
   { restoreFolderPlaylistsFromLegacyFile },
   { globalIpLimiter, loginLimiter, webLoginLimiter, heartbeatLimiter, apiLimiter, pcLimiter, botLimiter },
   { installRequestTracing, requestErrorHandler },
@@ -35,6 +38,9 @@ const [
   import('./lib/songMigration.js'),
   import('./lib/watchers.js'),
   import('./lib/mysql.js'),
+  import('./lib/wrapped.js'),
+  import('./lib/wrappedRoutes.js'),
+  import('./lib/adminTasks.js'),
   import('./lib/storage.js'),
   import('./lib/rateLimit.js'),
   import('./lib/requestTracing.js'),
@@ -75,6 +81,12 @@ app.use('/bot', botLimiter);
 app.use('/canciones', measureAudioDownload, express.static(CANCIONES_DIR, { maxAge: '1h' }));
 app.use('/playlist', measureAudioDownload, express.static(PLAYLIST_DIR, { maxAge: '1h' }));
 app.use('/Colection', measureAudioDownload, express.static(PLAYLIST_DIR, { maxAge: '1h' }));
+app.use('/downloads', express.static(path.join(ROOT_DIR, '..', 'versions'), {
+  maxAge: '1h',
+  index: false,
+  dotfiles: 'deny',
+}));
+app.use('/portadas/wrapped-cache', (_req, res) => res.sendStatus(404));
 app.get('/Colection/:filename', async (req, res, next) => {
   const { filename } = req.params;
   if (
@@ -317,6 +329,37 @@ await migrateLegacySongFiles();
 
 // Inicializar base de datos MySQL
 await initializeDatabase();
+async function cleanupExpiredWrappedData() {
+  const expiredYears = await cleanupExpiredWrappedYears();
+  for (const expired of expiredYears) {
+    const removedVideos = await removeExpiredPrecompiledWrappedVideos(expired.videoFilenames);
+    const removedReferences = await deleteExpiredWrappedPrecompilations(expired.year);
+    console.log(`[WRAPPED] Año ${expired.year} caducado: estadísticas anuales y resúmenes eliminados; ${removedVideos} vídeos y ${removedReferences} referencias precompiladas eliminados.`);
+  }
+}
+try {
+  await cleanupExpiredWrappedData();
+} catch (error) {
+  console.error('[WRAPPED] No se pudieron limpiar datos caducados al iniciar:', error.message);
+}
+try {
+  const finalized = await finalizeCompletedWrappedYears();
+  if (finalized) console.log(`[WRAPPED] Resúmenes de años anteriores finalizados: ${finalized}`);
+} catch (error) {
+  console.error('[WRAPPED] No se pudieron finalizar los años anteriores al iniciar:', error.message);
+}
+const wrappedFinalization = setInterval(() => {
+  finalizeCompletedWrappedYears().catch(error => {
+    console.error('[WRAPPED] No se pudieron finalizar los años anteriores:', error.message);
+  });
+}, 24 * 60 * 60 * 1000);
+wrappedFinalization.unref();
+const wrappedExpiryCleanup = setInterval(() => {
+  cleanupExpiredWrappedData().catch(error => {
+    console.error('[WRAPPED] No se pudieron limpiar datos caducados:', error.message);
+  });
+}, 5 * 60 * 1000);
+wrappedExpiryCleanup.unref();
 try {
   await cleanupExpiredPerformanceMetrics();
 } catch (error) {
@@ -335,6 +378,27 @@ try {
 } catch (error) {
   console.error('[STARTUP] No se pudieron restaurar playlists anteriores:', error.message);
 }
+
+async function scheduleUpcomingWrappedPrecompiles() {
+  try {
+    const releases = await getUpcomingWrappedReleases();
+    for (const release of releases) {
+      const task = await startAdminTask('wrapped-precompile-all', {
+        year: release.year,
+        trigger: 'scheduled',
+      });
+      if (task) console.info(`[WRAPPED] Precompilación automática ${release.year} iniciada (tarea ${task.id}).`);
+    }
+  } catch (error) {
+    console.error('[WRAPPED] No se pudieron comprobar las precompilaciones programadas:', error.message);
+  }
+}
+
+await scheduleUpcomingWrappedPrecompiles();
+const wrappedPrecompileScheduler = setInterval(() => {
+  void scheduleUpcomingWrappedPrecompiles();
+}, 60 * 1000);
+wrappedPrecompileScheduler.unref();
 
 process.on('unhandledRejection', (reason) => {
   console.error('[FATAL] Unhandled Rejection:', reason);

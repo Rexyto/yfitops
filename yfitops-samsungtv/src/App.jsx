@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import useMusicStore from './store/MusicStore';
 import useSettingsStore from './store/SettingsStore';
 import { useT } from './i18n';
-import { pcVerify } from './api';
+import { pcVerify, SERVER_URL } from './api';
 import { useTvNavigation } from './tv/tvNavigation';
 import LoginScreen from './components/LoginScreen';
 import Sidebar from './components/Sidebar';
@@ -14,7 +14,7 @@ import PlayerBar from './components/PlayerBar';
 import RadioView from './components/RadioView';
 
 // La versión fija debe mantenerse sincronizada con package.json y config.xml.
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.1';
 
 // Aviso de "sin conexión" — aparece y desaparece solo, sin recargar nada
 function OfflineBanner() {
@@ -27,11 +27,12 @@ function OfflineBanner() {
 }
 
 export default function App() {
-  const { token, currentSong } = useMusicStore();
+  const { token, currentSong, role } = useMusicStore();
   const { isOnline } = useSettingsStore();
   const t = useT();
   const [tab, setTab] = useState('songs');
   const [checking, setChecking] = useState(true);
+  const [maintenanceStatus, setMaintenanceStatus] = useState(null);
 
   // Activa la navegación por mando (flechas + OK + Atrás) para toda la app.
   useTvNavigation();
@@ -39,6 +40,26 @@ export default function App() {
   // Inicializar ajustes (tema, foto de perfil, conectividad)
   useEffect(() => {
     useSettingsStore.getState().init();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const loadMaintenanceStatus = async () => {
+      try {
+        const response = await fetch(`${SERVER_URL}/web/maintenance/status`, { cache: 'no-store' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const status = await response.json();
+        if (active) setMaintenanceStatus(status);
+      } catch (error) {
+        console.error('No se pudo consultar el estado de mantenimiento:', error);
+      }
+    };
+    void loadMaintenanceStatus();
+    const timer = window.setInterval(() => { void loadMaintenanceStatus(); }, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, []);
 
   // Al arrancar: recuperar sesión guardada (localStorage en esta versión TV)
@@ -52,7 +73,7 @@ export default function App() {
           try {
             const data = await pcVerify(cleanSaved);
             if (data?.valid) {
-              await useMusicStore.getState().login(cleanSaved, data.username || savedUser || '');
+              await useMusicStore.getState().login(cleanSaved, data.username || savedUser || '', data.role);
             } else {
               await window.electronAPI?.clearSession();
             }
@@ -79,9 +100,32 @@ export default function App() {
     );
   }
 
+  const scheduledDate = maintenanceStatus?.scheduledAt ? new Date(maintenanceStatus.scheduledAt) : null;
+  const showScheduledMaintenance = !maintenanceStatus?.active
+    && scheduledDate
+    && !Number.isNaN(scheduledDate.getTime())
+    && scheduledDate.getTime() > Date.now();
+
+  if (maintenanceStatus?.active && token && role !== 'superadmin') {
+    return (
+      <div style={styles.serviceBlocked}>
+        <h1>{t('maintenance.active')}</h1>
+        {maintenanceStatus.reason && <p>{maintenanceStatus.reason}</p>}
+      </div>
+    );
+  }
+
   if (!token) {
     return (
       <div style={{ width: '100vw', height: '100vh', background: 'var(--bg0)' }}>
+        {maintenanceStatus?.active && <div style={styles.maintenanceAnnouncement}>
+          <strong>{t('maintenance.active')}</strong>
+          {maintenanceStatus.reason && <span>{maintenanceStatus.reason}</span>}
+        </div>}
+        {showScheduledMaintenance && <div style={styles.maintenanceAnnouncement}>
+          <strong>{t('maintenance.scheduled', scheduledDate.toLocaleString())}</strong>
+          {maintenanceStatus.reason && <span>{maintenanceStatus.reason}</span>}
+        </div>}
         <LoginScreen />
       </div>
     );
@@ -98,6 +142,10 @@ export default function App() {
 
   return (
     <div style={styles.root}>
+      {showScheduledMaintenance && <div style={styles.maintenanceAnnouncement}>
+        <strong>{t('maintenance.scheduled', scheduledDate.toLocaleString())}</strong>
+        {maintenanceStatus.reason && <span>{maintenanceStatus.reason}</span>}
+      </div>}
       {!isOnline && <OfflineBanner />}
       <div style={styles.body}>
         <Sidebar tab={tab} setTab={setTab} />
@@ -123,6 +171,17 @@ const styles = {
     flexShrink: 0, padding: '12px 26px',
     background: '#ff555518', borderBottom: '1px solid #ff555540',
     color: '#ff8080', fontSize: 16, fontWeight: 700, textAlign: 'center',
+  },
+  serviceBlocked: {
+    width: '100vw', height: '100vh', padding: 48, display: 'flex',
+    flexDirection: 'column', justifyContent: 'center', alignItems: 'center',
+    gap: 20, background: 'var(--bg0)', color: 'var(--text)',
+    textAlign: 'center',
+  },
+  maintenanceAnnouncement: {
+    flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 6,
+    padding: '12px 26px', background: '#222b18', color: '#e7f2dc',
+    fontSize: 16, fontWeight: 700, textAlign: 'center',
   },
   body: {
     flex: 1, display: 'flex', overflow: 'hidden',

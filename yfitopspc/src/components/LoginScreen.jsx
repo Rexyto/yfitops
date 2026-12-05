@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import useMusicStore from '../store/MusicStore';
-import { pcChangeTemporaryPassword, pcLogin } from '../api';
+import { pcChangeTemporaryPassword } from '../api';
+import { pcLoginWithStatus } from '../loginApi';
 import { useT } from '../i18n';
 import logo from '../../public/logo.png';
+import QrLogin from './QrLogin';
 
 export default function LoginScreen() {
   const login = useMusicStore(s => s.login);
@@ -16,22 +18,33 @@ export default function LoginScreen() {
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [loginMethod, setLoginMethod] = useState('password');
+  const [loginFailure, setLoginFailure] = useState(null);
 
   const handleLogin = async (e) => {
     e?.preventDefault();
     if (!username.trim() || !password.trim()) { setError(t('login.errorEmpty')); return; }
     setLoading(true); setError('');
     try {
-      const data = await pcLogin(username.trim(), password.trim());
+      setLoginFailure(null);
+      const data = await pcLoginWithStatus(username.trim(), password.trim());
       if (data.mustChangePassword) {
         setTemporaryPassword(password);
         setPassword('');
         setMustChangePassword(true);
         return;
       }
-      await login(data.token, data.username);
+      await login(data.token, data.username, data.role);
     } catch (err) {
-      setError(err.message || t('login.errorConnection'));
+      if (err.code === 'ACCOUNT_SUSPENDED') {
+        setLoginFailure({ code: err.code, contact: err.contact });
+        setError('');
+      } else if (err.code === 'SERVICE_MAINTENANCE') {
+        setLoginFailure({ code: err.code, maintenance: err.maintenance });
+        setError(err.maintenance?.reason || err.message || t('login.errorConnection'));
+      } else {
+        setError(err.message || t('login.errorConnection'));
+      }
     } finally {
       setLoading(false);
     }
@@ -47,7 +60,7 @@ export default function LoginScreen() {
         username.trim(), temporaryPassword, newPassword, confirmPassword,
       );
       setTemporaryPassword('');
-      await login(data.token, data.username);
+      await login(data.token, data.username, data.role);
     } catch (err) {
       setError(err.message || t('login.errorConnection'));
     } finally {
@@ -55,35 +68,60 @@ export default function LoginScreen() {
     }
   };
 
+  if (loginFailure?.code === 'ACCOUNT_SUSPENDED') {
+    return (
+      <div className="login-screen">
+        <div className="login-suspended">
+          <h1>{t('login.suspendedMessage')}</h1>
+          <p>{loginFailure.contact || t('login.contactUnavailable')}</p>
+          <button type="button" className="login-submit" onClick={() => setLoginFailure(null)}>
+            {t('login.backToSignIn')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="login-screen">
       <div className="login-card">
-        <section className="login-hero">
-          <div className="login-hero-glow" aria-hidden="true" />
-          <div className="login-hero-brand">
+        <section className="login-panel">
+          <div className="login-auth-brand">
             <img src={logo} alt="" />
             <span>YFitops</span>
           </div>
-          <div className="login-hero-copy">
-            <span className="login-kicker">{t('login.heroKicker')}</span>
-            <h1>{t('login.heroTitle')}</h1>
-            <p>{t('login.heroDescription')}</p>
-          </div>
-          <div className="login-waveform" aria-hidden="true">
-            {[22, 38, 28, 54, 35, 66, 42, 24, 48, 31, 58, 36, 20].map((height, index) => (
-              <span key={index} style={{ height: `${height}px`, animationDelay: `${index * 70}ms` }} />
-            ))}
-          </div>
-          <span className="login-hero-footer">MÚSICA PARA CADA MOMENTO</span>
-        </section>
-
-        <section className="login-panel">
           <div className="login-panel-heading">
             <span className="login-eyebrow">{t('login.eyebrow')}</span>
             <h2>{mustChangePassword ? t('login.changePasswordTitle') : t('login.welcome')}</h2>
             <p>{mustChangePassword ? t('login.changePasswordHint') : t('login.welcomeHint')}</p>
           </div>
 
+          {!mustChangePassword && (
+            <div className="login-methods" role="tablist" aria-label={t('login.methods')}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={loginMethod === 'password'}
+                className={`login-method${loginMethod === 'password' ? ' login-method-active' : ''}`}
+                onClick={() => setLoginMethod('password')}
+              >
+                {t('login.passwordOption')}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={loginMethod === 'qr'}
+                className={`login-method${loginMethod === 'qr' ? ' login-method-active' : ''}`}
+                onClick={() => setLoginMethod('qr')}
+              >
+                {t('login.qrOption')}
+              </button>
+            </div>
+          )}
+
+          {loginMethod === 'qr' && !mustChangePassword
+            ? <QrLogin onLogin={login} onCancel={() => setLoginMethod('password')} />
+            : <>
           {mustChangePassword && (
             <div className="login-notice" role="note">
               <span className="login-notice-icon" aria-hidden="true">!</span>
@@ -142,6 +180,7 @@ export default function LoginScreen() {
                     placeholder={t('login.newPassword')}
                     value={newPassword}
                     onChange={e => setNewPassword(e.target.value)}
+                    maxLength={20}
                     autoComplete="new-password"
                     disabled={loading}
                   />
@@ -156,6 +195,7 @@ export default function LoginScreen() {
                     placeholder={t('login.confirmPassword')}
                     value={confirmPassword}
                     onChange={e => setConfirmPassword(e.target.value)}
+                    maxLength={20}
                     autoComplete="new-password"
                     disabled={loading}
                   />
@@ -173,6 +213,7 @@ export default function LoginScreen() {
               {!loading && <span aria-hidden="true">→</span>}
             </button>
           </form>
+            </>}
 
           <p className="login-panel-footer">{t('login.footer')}</p>
         </section>
